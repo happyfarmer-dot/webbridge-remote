@@ -330,18 +330,37 @@
           try { await appState.rtcPc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch (_) {}
         }
         break;
+
+      case 'screen_frame':
+        if (msg.dataUrl) {
+          const img = $('remoteFrameImg');
+          img.src = msg.dataUrl;
+          appState.hasFrame = true;
+          if (!appState.hasVideoFrames) {
+            appState.screenMode = 'video';
+            updateScreenModeUI();
+          }
+        }
+        break;
     }
   }
 
-  // ==================== WebRTC Receiver ====================
+  // ==================== WebRTC Receiver + Automatic Firewall-Bypass Fallback ====================
+  let rtcWatchdog = null;
+
   function closeRtc() {
+    if (rtcWatchdog) { clearTimeout(rtcWatchdog); rtcWatchdog = null; }
     if (appState.rtcPc) {
       try { appState.rtcPc.close(); } catch (_) {}
       appState.rtcPc = null;
     }
     appState.hasVideo = false;
+    appState.hasVideoFrames = false;
+    appState.hasFrame = false;
     const vid = $('remoteVideo');
     vid.srcObject = null;
+    const img = $('remoteFrameImg');
+    if (img) img.removeAttribute('src');
     updateScreenModeUI();
   }
 
@@ -357,19 +376,39 @@
     pc.ontrack = (ev) => {
       const vid = $('remoteVideo');
       vid.srcObject = ev.streams[0];
+      vid.onloadeddata = () => {
+        if (vid.videoWidth > 0) {
+          appState.hasVideoFrames = true;
+          if (rtcWatchdog) { clearTimeout(rtcWatchdog); rtcWatchdog = null; }
+          sendCmd({ type: 'frame_stream_stop' });
+          updateScreenModeUI();
+          addLog('已接收到 WebRTC 即時畫面！', 'ok');
+        }
+      };
       vid.play().catch(() => {});
       appState.hasVideo = true;
       appState.screenMode = 'video';
       updateScreenModeUI();
-      addLog('已接收到 WebRTC 即時畫面！', 'ok');
-      showToast('已接通即時畫面');
+
+      // If corporate firewall blocks WebRTC UDP (no video frames within 3.5s), auto-fallback to E2EE Frame Stream!
+      if (rtcWatchdog) clearTimeout(rtcWatchdog);
+      rtcWatchdog = setTimeout(() => {
+        if (!appState.hasVideoFrames && appState.connected) {
+          addLog('公司防火牆阻擋 WebRTC UDP，自動切換為「E2EE 防火牆穿透畫面模式」', 'ok');
+          showToast('🛡️ 已自動切換為防火牆穿透畫面模式');
+          sendCmd({ type: 'frame_stream_start', intervalMs: 1200 });
+        }
+      }, 3500);
     };
     pc.onicecandidate = (ev) => {
       if (ev.candidate) sendCmd({ type: 'rtc_ice', candidate: ev.candidate });
     };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-        addLog('WebRTC 視訊連線中斷，可改用互動版面圖操作', 'err');
+        if (!appState.hasVideoFrames && appState.connected) {
+          addLog('WebRTC 連線被阻擋，切換至 E2EE 穿透畫面串流', 'ok');
+          sendCmd({ type: 'frame_stream_start', intervalMs: 1200 });
+        }
       }
     };
     await pc.setRemoteDescription(new RTCSessionDescription(sdp));
@@ -381,11 +420,15 @@
   // ==================== Screen & Wireframe Rendering ====================
   function updateScreenModeUI() {
     const isVideo = appState.screenMode === 'video';
+    const showRtcVid = isVideo && appState.hasVideoFrames;
+    const showFrameImg = isVideo && !showRtcVid && appState.hasFrame;
+    const showEmpty = isVideo && !showRtcVid && !showFrameImg;
     $('modeWireframe').classList.toggle('active', !isVideo);
     $('modeVideo').classList.toggle('active', isVideo);
     $('wireframeStage').classList.toggle('hidden', isVideo);
-    $('remoteVideo').classList.toggle('hidden', !isVideo || !appState.hasVideo);
-    $('videoEmpty').classList.toggle('hidden', !isVideo || appState.hasVideo);
+    $('remoteVideo').classList.toggle('hidden', !showRtcVid);
+    $('remoteFrameImg').classList.toggle('hidden', !showFrameImg);
+    $('videoEmpty').classList.toggle('hidden', !showEmpty);
   }
 
   function spawnTapDot(container, px, py) {
@@ -495,6 +538,36 @@
       dbl: appState.clickMode === 'dbl',
       right: appState.clickMode === 'right'
     });
+  });
+
+  // Click on E2EE Frame Image -> map coordinates & request immediate refresh
+  $('remoteFrameImg').addEventListener('click', (ev) => {
+    const img = $('remoteFrameImg');
+    const rect = img.getBoundingClientRect();
+    let vx = 0, vy = 0, vw = rect.width, vh = rect.height;
+    if (img.naturalWidth && img.naturalHeight) {
+      const imgRatio = img.naturalWidth / img.naturalHeight;
+      const boxRatio = rect.width / rect.height;
+      if (imgRatio > boxRatio) {
+        vh = rect.width / imgRatio;
+        vy = (rect.height - vh) / 2;
+      } else {
+        vw = rect.height * imgRatio;
+        vx = (rect.width - vw) / 2;
+      }
+    }
+    const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left - vx) / vw));
+    const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top - vy) / vh));
+    haptic(20);
+    spawnTapDot($('stageWrap'), ev.clientX - rect.left, ev.clientY - rect.top);
+    sendCmd({
+      type: 'click_at',
+      nx: +nx.toFixed(4),
+      ny: +ny.toFixed(4),
+      dbl: appState.clickMode === 'dbl',
+      right: appState.clickMode === 'right'
+    });
+    setTimeout(() => sendCmd({ type: 'frame_snap' }), 350);
   });
 
   // ==================== Elements List Rendering ====================
@@ -758,6 +831,13 @@
     if (!appState.hasVideo && appState.connected) sendCmd({ type: 'rtc_request' });
   };
   $('btnReqVideo').onclick = () => sendCmd({ type: 'rtc_request' });
+  if ($('btnReqFrame')) {
+    $('btnReqFrame').onclick = () => {
+      haptic(18);
+      sendCmd({ type: 'frame_stream_start', intervalMs: 1200 });
+      showToast('正在請求防火牆穿透畫面...');
+    };
+  }
   $('btnRescanTop').onclick = () => { haptic(15); sendCmd({ type: 'scan', all: false }); };
 
   document.querySelectorAll('.click-mode').forEach(btn => {

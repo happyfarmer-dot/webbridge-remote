@@ -651,13 +651,30 @@
             break;
           }
 
-          // ==================== WebRTC Signaling ====================
+          // ==================== WebRTC Signaling & E2EE Frame Fallback ====================
           case 'rtc_request':
             if (state.stream) {
               await startWebRtcOffer();
             } else {
               await reply({ type: 'rtc_status', sharing: false, detail: '請先在公司電腦右下角懸浮視窗點「分享畫面」' });
             }
+            break;
+
+          case 'frame_stream_start':
+            if (state.stream) {
+              startFrameStream(Number(msg.intervalMs) || 1200);
+              await reply({ type: 'ack', ok: true, detail: '已啟動防火牆穿透畫面串流 (E2EE)' });
+            } else {
+              await reply({ type: 'rtc_status', sharing: false, detail: '請先在公司電腦右下角懸浮視窗點「分享畫面」' });
+            }
+            break;
+
+          case 'frame_stream_stop':
+            stopFrameStream();
+            break;
+
+          case 'frame_snap':
+            if (state.stream) sendOneFrame();
             break;
 
           case 'rtc_answer':
@@ -718,7 +735,69 @@
       }, sec * 1000);
     }
 
-    // ==================== WebRTC Live Screen Sharing ====================
+    // ==================== WebRTC + E2EE Frame Stream Fallback ====================
+    let capVideo = null;
+    let capCanvas = null;
+    let capCtx = null;
+    let frameTimer = null;
+    let frameBusy = false;
+
+    function ensureCaptureNodes() {
+      if (!capVideo) {
+        capVideo = document.createElement('video');
+        capVideo.muted = true;
+        capVideo.playsInline = true;
+        capVideo.autoplay = true;
+        capVideo.style.cssText = 'position:fixed;width:2px;height:2px;opacity:0;pointer-events:none;left:-9999px;';
+        (document.body || document.documentElement).appendChild(capVideo);
+      }
+      if (!capCanvas) {
+        capCanvas = document.createElement('canvas');
+        capCtx = capCanvas.getContext('2d');
+      }
+      if (state.stream && capVideo.srcObject !== state.stream) {
+        capVideo.srcObject = state.stream;
+        capVideo.play().catch(() => {});
+      }
+    }
+
+    async function sendOneFrame() {
+      if (frameBusy || !state.stream || !state.channel || state.connStatus !== 'connected') return;
+      ensureCaptureNodes();
+      const vw = capVideo.videoWidth;
+      const vh = capVideo.videoHeight;
+      if (!vw || !vh) return;
+      frameBusy = true;
+      try {
+        const maxW = 960;
+        const scale = vw > maxW ? (maxW / vw) : 1;
+        const w = Math.round(vw * scale);
+        const h = Math.round(vh * scale);
+        if (capCanvas.width !== w || capCanvas.height !== h) {
+          capCanvas.width = w;
+          capCanvas.height = h;
+        }
+        capCtx.drawImage(capVideo, 0, 0, w, h);
+        const dataUrl = capCanvas.toDataURL('image/jpeg', 0.56);
+        await state.channel.send({ type: 'screen_frame', dataUrl, w, h });
+      } catch (_) {}
+      frameBusy = false;
+    }
+
+    function startFrameStream(intervalMs) {
+      stopFrameStream();
+      if (!state.stream) return;
+      ensureCaptureNodes();
+      const ms = Math.max(700, Math.min(5000, intervalMs || 1200));
+      setLog('穿透畫面串流中 (E2EE)');
+      setTimeout(() => sendOneFrame(), 150);
+      frameTimer = setInterval(() => sendOneFrame(), ms);
+    }
+
+    function stopFrameStream() {
+      if (frameTimer) { clearInterval(frameTimer); frameTimer = null; }
+    }
+
     async function startScreenShare() {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
         alert('此網頁無法使用螢幕分享（需要 HTTPS 網址或新版 Chrome / Edge）。你仍可使用「元素操作」與「版面互動圖」免視訊遠端操作！');
@@ -726,10 +805,11 @@
       }
       try {
         const stream = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: { ideal: 15, max: 24 }, width: { max: 1600 } },
+          video: { frameRate: { ideal: 12, max: 20 }, width: { max: 1440 } },
           audio: false
         });
         state.stream = stream;
+        ensureCaptureNodes();
         stream.getVideoTracks()[0].addEventListener('ended', () => stopScreenShare());
         updateUi();
         setLog('畫面分享已啟動');
@@ -740,6 +820,8 @@
     }
 
     function stopScreenShare() {
+      stopFrameStream();
+      if (capVideo) { try { capVideo.srcObject = null; capVideo.remove(); } catch (_) {} capVideo = null; }
       if (state.pc) { try { state.pc.close(); } catch (_) {} state.pc = null; }
       if (state.stream) {
         state.stream.getTracks().forEach(t => t.stop());
@@ -767,8 +849,12 @@
         }
       };
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'connected') setLog('WebRTC 即時畫面串流中');
-        else if (pc.connectionState === 'failed') setLog('WebRTC 被防火牆阻擋，請用互動版面圖');
+        if (pc.connectionState === 'connected') {
+          stopFrameStream();
+          setLog('WebRTC 即時畫面串流中');
+        } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+          startFrameStream(1200);
+        }
       };
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);

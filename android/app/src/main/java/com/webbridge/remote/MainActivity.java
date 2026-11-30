@@ -115,6 +115,13 @@ public class MainActivity extends Activity {
             public void onPermissionRequest(final PermissionRequest request) {
                 runOnUiThread(() -> request.grant(request.getResources()));
             }
+
+            @Override
+            public android.graphics.Bitmap getDefaultVideoPoster() {
+                android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888);
+                bmp.eraseColor(Color.parseColor("#020617"));
+                return bmp;
+            }
         });
 
         setContentView(webView);

@@ -128,10 +128,14 @@
               </div>
             </div>
             <video class="stage-video hidden" id="remoteVideo" autoplay playsinline muted></video>
+            <img class="stage-video hidden" id="remoteFrameImg" alt="遠端畫面" />
             <div class="stage-empty hidden" id="videoEmpty">
               <div>尚未收到即時視訊畫面</div>
               <div>請在公司電腦右下角懸浮視窗點「📺 分享畫面」</div>
-              <button class="btn btn-primary btn-sm" id="btnReqVideo" style="pointer-events:auto;margin-top:4px;">請求視訊畫面</button>
+              <div style="display:flex;gap:8px;margin-top:4px;pointer-events:auto;">
+                <button class="btn btn-primary btn-sm" id="btnReqVideo">請求視訊畫面</button>
+                <button class="btn btn-success btn-sm" id="btnReqFrame">🛡️ 防火牆穿透畫面</button>
+              </div>
             </div>
           </div>
 
