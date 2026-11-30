@@ -1,0 +1,10 @@
+android/build/
+android/build-sdk/
+android/.gradle/
+android/app/build/
+android/webbridge-release.keystore
+dist/
+node_modules/
+*.log
+__pycache__/
+.DS_Store
