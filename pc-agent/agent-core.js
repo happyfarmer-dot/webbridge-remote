@@ -800,23 +800,35 @@
 
     async function startScreenShare() {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-        alert('此網頁無法使用螢幕分享（需要 HTTPS 網址或新版 Chrome / Edge）。你仍可使用「元素操作」與「版面互動圖」免視訊遠端操作！');
+        const msg = '此網頁不支援螢幕分享（需 HTTPS 網址或新版 Chrome/Edge），請改用「互動版面圖」或「元素」操控。';
+        setLog(msg);
+        if (state.channel) state.channel.send({ type: 'rtc_status', sharing: false, detail: msg });
+        alert(msg);
         return;
       }
+      let stream = null;
       try {
-        const stream = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: { ideal: 12, max: 20 }, width: { max: 1440 } },
-          audio: false
-        });
-        state.stream = stream;
-        ensureCaptureNodes();
-        stream.getVideoTracks()[0].addEventListener('ended', () => stopScreenShare());
-        updateUi();
-        setLog('畫面分享已啟動');
-        await startWebRtcOffer();
+        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
       } catch (e) {
-        setLog('已取消畫面分享');
+        const errText = (e && e.name ? e.name : 'Error') + (e && e.message ? ': ' + e.message : '');
+        setLog('無法分享：' + errText);
+        if (state.channel) state.channel.send({ type: 'rtc_status', sharing: false, detail: '電腦分享失敗 (' + errText + ')' });
+        return;
       }
+      state.stream = stream;
+      ensureCaptureNodes();
+      const track = stream.getVideoTracks()[0];
+      if (track) track.addEventListener('ended', () => stopScreenShare());
+      updateUi();
+      setLog('畫面分享已啟動，傳送畫面中...');
+
+      // Immediately start E2EE firewall-bypass frame stream so phone sees the screen right away!
+      startFrameStream(1200);
+
+      // Also attempt WebRTC in background; if it connects, it will seamlessly upgrade and stop frame stream.
+      try {
+        await startWebRtcOffer();
+      } catch (_) {}
     }
 
     function stopScreenShare() {
@@ -833,7 +845,7 @@
     }
 
     async function startWebRtcOffer() {
-      if (!state.stream) return;
+      if (!state.stream || typeof RTCPeerConnection === 'undefined') return;
       if (state.pc) { try { state.pc.close(); } catch (_) {} }
       const pc = new RTCPeerConnection({
         iceServers: [
