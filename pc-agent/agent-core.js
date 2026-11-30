@@ -50,92 +50,51 @@
     };
     document.addEventListener('focusin', onFocusIn, true);
 
-    // ==================== Floating Shadow-DOM Control Pill ====================
-    const uiHost = document.createElement('div');
-    uiHost.id = 'webbridge-remote-host';
-    uiHost.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:2147483647;font-family:system-ui,-apple-system,sans-serif;';
-    const shadow = uiHost.attachShadow({ mode: 'open' });
-    shadow.innerHTML = `
-      <style>
-        * { box-sizing: border-box; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
-        .card {
-          background: rgba(15, 23, 42, 0.94);
-          color: #f8fafc;
-          border: 1px solid rgba(148, 163, 184, 0.25);
-          border-radius: 14px;
-          box-shadow: 0 10px 30px rgba(0,0,0,0.38);
-          backdrop-filter: blur(10px);
-          min-width: 220px;
-          max-width: 280px;
-          overflow: hidden;
-          font-size: 12px;
-        }
-        .header {
-          display: flex; align-items: center; justify-content: space-between;
-          padding: 8px 11px; cursor: move; user-select: none;
-          background: rgba(30, 41, 59, 0.85);
-          border-bottom: 1px solid rgba(148, 163, 184, 0.15);
-        }
-        .title { display: flex; align-items: center; gap: 7px; font-weight: 700; font-size: 12px; }
-        .dot { width: 9px; height: 9px; border-radius: 50%; background: #f59e0b; flex-shrink: 0; }
-        .dot.ok { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
-        .dot.err { background: #ef4444; }
-        .icon-btn {
-          background: transparent; border: none; color: #94a3b8; cursor: pointer;
-          padding: 2px 5px; font-size: 13px; border-radius: 6px;
-        }
-        .icon-btn:hover { background: rgba(255,255,255,0.1); color: #fff; }
-        .body { padding: 10px 11px; display: flex; flex-direction: column; gap: 8px; }
-        .body.hidden { display: none; }
-        .meta { color: #cbd5e1; font-size: 11px; line-height: 1.45; }
-        .badge {
-          display: inline-block; padding: 2px 6px; border-radius: 999px;
-          background: rgba(56, 189, 248, 0.16); color: #7dd3fc; font-weight: 600;
-        }
-        .row { display: flex; gap: 6px; }
-        button.act {
-          flex: 1; padding: 7px 8px; border-radius: 8px; border: none; cursor: pointer;
-          font-size: 11px; font-weight: 600; transition: opacity 0.15s;
-        }
-        button.act:hover { opacity: 0.9; }
-        .btn-primary { background: #2563eb; color: #fff; }
-        .btn-live { background: #16a34a; color: #fff; }
-        .btn-danger { background: rgba(239, 68, 68, 0.2); color: #fca5a5; border: 1px solid rgba(239,68,68,0.35); }
-        .log { font-size: 10px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      </style>
-      <div class="card">
-        <div class="header" id="drag">
-          <div class="title">
-            <span class="dot" id="dot"></span>
-            <span>WebBridge 遠端</span>
-          </div>
-          <div>
-            <button class="icon-btn" id="btnMin" title="縮小/展開">—</button>
-            <button class="icon-btn" id="btnClose" title="立即斷線並移除">✕</button>
-          </div>
-        </div>
-        <div class="body" id="body">
-          <div class="meta">
-            房間：<span class="badge" id="roomLabel"></span><br>
-            狀態：<span id="statusLabel">連線中...</span><br>
-            手機：<span id="mobileLabel">等待手機連線</span>
-          </div>
-          <div class="row">
-            <button class="act btn-primary" id="btnShare">📺 分享畫面</button>
-            <button class="act btn-danger" id="btnKill">斷線移除</button>
-          </div>
-          <div class="log" id="logLabel">已啟用端對端加密 (E2EE)</div>
-        </div>
-      </div>
-    `;
-    document.documentElement.appendChild(uiHost);
+    // ==================== Floating Shadow-DOM Control Pill (Trusted-Types Safe) ====================
+    const mk = (tag, css, text) => {
+      const n = document.createElement(tag);
+      if (css) n.style.cssText = css;
+      if (text !== undefined) n.textContent = text;
+      return n;
+    };
 
-    const $ = (id) => shadow.getElementById(id);
-    $('roomLabel').textContent = cfg.roomId;
+    const uiHost = mk('div', 'position:fixed;bottom:16px;right:16px;z-index:2147483647;font-family:system-ui,-apple-system,sans-serif;');
+    uiHost.id = 'webbridge-remote-host';
+    const shadow = uiHost.attachShadow ? uiHost.attachShadow({ mode: 'open' }) : uiHost;
+
+    const card = mk('div', 'background:rgba(15,23,42,0.95);color:#f8fafc;border:1px solid rgba(148,163,184,0.28);border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,0.4);min-width:220px;max-width:280px;overflow:hidden;font-size:12px;font-family:system-ui,-apple-system,sans-serif;');
+    const hdr = mk('div', 'display:flex;align-items:center;justify-content:space-between;padding:8px 11px;cursor:move;user-select:none;background:rgba(30,41,59,0.9);border-bottom:1px solid rgba(148,163,184,0.16);');
+    const titleBox = mk('div', 'display:flex;align-items:center;gap:7px;font-weight:700;font-size:12px;');
+    const dot = mk('span', 'width:9px;height:9px;border-radius:50%;background:#f59e0b;flex-shrink:0;display:inline-block;');
+    titleBox.append(dot, mk('span', '', 'WebBridge 遠端'));
+
+    const hdrBtns = mk('div', 'display:flex;gap:4px;');
+    const btnMin = mk('button', 'background:transparent;border:none;color:#94a3b8;cursor:pointer;padding:2px 6px;font-size:13px;', '—');
+    const btnClose = mk('button', 'background:transparent;border:none;color:#94a3b8;cursor:pointer;padding:2px 6px;font-size:13px;', '✕');
+    hdrBtns.append(btnMin, btnClose);
+    hdr.append(titleBox, hdrBtns);
+
+    const body = mk('div', 'padding:10px 11px;display:flex;flex-direction:column;gap:7px;');
+    const meta = mk('div', 'color:#cbd5e1;font-size:11px;line-height:1.5;');
+    const roomBadge = mk('span', 'display:inline-block;padding:1px 6px;border-radius:999px;background:rgba(56,189,248,0.18);color:#7dd3fc;font-weight:600;', cfg.roomId);
+    const statusLabel = mk('span', '', '連線中...');
+    const mobileLabel = mk('span', '', '等待手機連線');
+    meta.append(document.createTextNode('房間：'), roomBadge, mk('br'), document.createTextNode('狀態：'), statusLabel, mk('br'), document.createTextNode('手機：'), mobileLabel);
+
+    const btnRow = mk('div', 'display:flex;gap:6px;');
+    const btnShare = mk('button', 'flex:1;padding:7px 8px;border-radius:8px;border:none;cursor:pointer;font-size:11px;font-weight:600;background:#2563eb;color:#fff;', '📺 分享畫面');
+    const btnKill = mk('button', 'flex:1;padding:7px 8px;border-radius:8px;border:1px solid rgba(239,68,68,0.4);cursor:pointer;font-size:11px;font-weight:600;background:rgba(239,68,68,0.2);color:#fca5a5;', '斷線移除');
+    btnRow.append(btnShare, btnKill);
+
+    const logLabel = mk('div', 'font-size:10px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;', '已啟用端對端加密 (E2EE)');
+    body.append(meta, btnRow, logLabel);
+    card.append(hdr, body);
+    shadow.appendChild(card);
+    (document.body || document.documentElement).appendChild(uiHost);
 
     // Draggable pill
     let dragInfo = null;
-    $('drag').addEventListener('mousedown', (e) => {
+    hdr.addEventListener('mousedown', (e) => {
       if (e.target.tagName === 'BUTTON') return;
       const rect = uiHost.getBoundingClientRect();
       dragInfo = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
@@ -152,12 +111,12 @@
     window.addEventListener('mouseup', onMouseUp);
 
     function setLog(msg) {
-      if ($('logLabel')) $('logLabel').textContent = msg;
+      logLabel.textContent = msg;
     }
 
     function updateUi() {
-      const dot = $('dot');
-      dot.className = 'dot' + (state.connStatus === 'connected' ? ' ok' : (state.connStatus === 'error' ? ' err' : ''));
+      dot.style.background = state.connStatus === 'connected' ? '#22c55e' : (state.connStatus === 'error' ? '#ef4444' : '#f59e0b');
+      dot.style.boxShadow = state.connStatus === 'connected' ? '0 0 8px #22c55e' : 'none';
       const statusMap = {
         connecting: '連線中...',
         connected: '已加密連線 (' + ((TRANSPORTS[cfg.transportId] && TRANSPORTS[cfg.transportId].id) || cfg.transportId) + ')',
@@ -165,25 +124,24 @@
         error: '連線失敗：' + state.connDetail,
         disconnected: '已斷線'
       };
-      $('statusLabel').textContent = statusMap[state.connStatus] || state.connStatus;
-      $('mobileLabel').textContent = state.mobileOnline ? '已連線 ✓' : '等待手機連線';
-      const btnShare = $('btnShare');
+      statusLabel.textContent = statusMap[state.connStatus] || state.connStatus;
+      mobileLabel.textContent = state.mobileOnline ? '已連線 ✓' : '等待手機連線';
       if (state.stream) {
         btnShare.textContent = '⏹ 停止分享';
-        btnShare.className = 'act btn-live';
+        btnShare.style.background = '#16a34a';
       } else {
         btnShare.textContent = '📺 分享畫面';
-        btnShare.className = 'act btn-primary';
+        btnShare.style.background = '#2563eb';
       }
     }
 
-    $('btnMin').onclick = () => {
+    btnMin.onclick = () => {
       state.minimized = !state.minimized;
-      $('body').classList.toggle('hidden', state.minimized);
+      body.style.display = state.minimized ? 'none' : 'flex';
     };
-    $('btnClose').onclick = () => api.destroy();
-    $('btnKill').onclick = () => api.destroy();
-    $('btnShare').onclick = () => {
+    btnClose.onclick = () => api.destroy();
+    btnKill.onclick = () => api.destroy();
+    btnShare.onclick = () => {
       if (state.stream) stopScreenShare();
       else startScreenShare();
     };

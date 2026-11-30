@@ -90,14 +90,19 @@
           <div class="field">
             <label>方法二：瀏覽器書籤腳本（Bookmarklet，存成書籤點一下即連線）</label>
             <textarea class="code-box" id="txtBookmarklet" readonly></textarea>
+            <div class="hint" id="scriptSizeHint">腳本長度計算中...</div>
             <div class="btn-row">
               <button class="btn btn-success btn-sm" id="btnCopyBookmarklet">⭐ 複製書籤網址</button>
+              <button class="btn btn-outline btn-sm" id="btnCopyTestBm">🧪 複製測試書籤</button>
               <a class="bookmarklet-drag" id="linkBookmarklet" href="javascript:void(0)" title="在電腦瀏覽器可直接拖到書籤列">拖曳到書籤列</a>
             </div>
           </div>
 
           <div class="warn-box">
-            ⚠️ <strong>使用與資安提醒</strong>：在公司電腦開啟目標網頁 → 按 <code>F12</code> → 切到 <code>Console</code> 貼上按 Enter（Chrome 首次貼上若提示輸入 <code>allow pasting</code> 照打即可）；或新增一個書籤把網址貼成「書籤腳本」。若目標網頁整頁重新整理，請再點一下書籤重新掛載。請確認操作符合貴公司資安規範。
+            ⚠️ <strong>避免「按書籤沒反應」的 3 個重點</strong>：<br>
+            1. <strong>請勿直接貼在 LINE 聊天室傳給電腦</strong>（LINE 超過 1 萬字會自動截斷，導致書籤壞掉沒反應！請改用 Email、Google Keep 或檔案傳輸）。<br>
+            2. <strong>必須在實際的網頁（http:// 或 https://）上點書籤</strong>，在瀏覽器「空白新分頁」點書籤會被瀏覽器忽略。<br>
+            3. 可先試「🧪 複製測試書籤」，確認該公司網頁允許執行書籤；若書籤被擋，請改按 <code>F12</code> → <code>Console</code> 貼上「方法一」腳本。
           </div>
         </div>
       </section>

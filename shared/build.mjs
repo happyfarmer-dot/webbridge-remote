@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -9,63 +10,30 @@ const rootDir = path.resolve(__dirname, '..');
 const protocolSrc = fs.readFileSync(path.join(rootDir, 'shared/protocol.js'), 'utf8');
 const agentCoreSrc = fs.readFileSync(path.join(rootDir, 'pc-agent/agent-core.js'), 'utf8');
 
-/**
- * Safe compactifier: removes full-line // comments, /* ... *\/ block comments
- * outside strings/templates, and trims leading/trailing line indentation.
- * Preserves all strings, template literals, and URLs (https://, wss://).
- */
-function safeCompactJs(code) {
-  const lines = code.split('\n');
-  const out = [];
-  let inBlock = false;
-  let inTemplate = false;
-  for (let raw of lines) {
-    let line = raw;
-    if (!inTemplate) {
-      if (inBlock) {
-        const end = line.indexOf('*/');
-        if (end >= 0) {
-          line = line.slice(end + 2);
-          inBlock = false;
-        } else {
-          continue;
-        }
-      }
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('//')) continue;
-      if (trimmed.startsWith('/*')) {
-        const end = trimmed.indexOf('*/', 2);
-        if (end >= 0) {
-          const rest = trimmed.slice(end + 2).trim();
-          if (!rest) continue;
-          line = rest;
-        } else {
-          inBlock = true;
-          continue;
-        }
-      } else {
-        line = trimmed;
-      }
-    }
-    // Track unescaped backticks
-    for (let i = 0; i < line.length; i++) {
-      if (line[i] === '\\') { i++; continue; }
-      if (line[i] === '`') inTemplate = !inTemplate;
-    }
-    out.push(line);
-  }
-  return out.join('\n');
-}
+const distDir = path.join(rootDir, 'dist');
+fs.mkdirSync(distDir, { recursive: true });
 
-const combinedBundle = safeCompactJs(protocolSrc) + '\n' + safeCompactJs(agentCoreSrc);
+const rawJoinedPath = path.join(distDir, '.pc-agent-raw.js');
+const minOutPath = path.join(distDir, 'pc-agent-bundle.js');
+fs.writeFileSync(rawJoinedPath, protocolSrc + '\n;\n' + agentCoreSrc, 'utf8');
+
+// Minify into a single line with ZERO comments and ZERO newlines using esbuild
+execFileSync('npx', [
+  '--yes', 'esbuild', rawJoinedPath,
+  '--minify',
+  '--charset=utf8',
+  '--target=es2020',
+  `--outfile=${minOutPath}`
+], { stdio: 'inherit' });
+
+fs.unlinkSync(rawJoinedPath);
+
+// Strip any trailing newline so bookmarklet has ZERO newlines
+const combinedBundle = fs.readFileSync(minOutPath, 'utf8').replace(/\r?\n/g, '').trim();
+fs.writeFileSync(minOutPath, combinedBundle, 'utf8');
 
 // Syntax-validate the bundle before writing
 new Function(combinedBundle);
-
-// 1. Write dist/pc-agent-bundle.js
-const distDir = path.join(rootDir, 'dist');
-fs.mkdirSync(distDir, { recursive: true });
-fs.writeFileSync(path.join(distDir, 'pc-agent-bundle.js'), combinedBundle, 'utf8');
 
 // 2. Build web-app directory (used for Android assets & GitHub Pages / PWA)
 const webOutDir = path.join(rootDir, 'dist/www');
@@ -93,4 +61,4 @@ for (const f of fs.readdirSync(webOutDir)) {
   fs.copyFileSync(path.join(webOutDir, f), path.join(docsDir, f));
 }
 
-console.log(`Build OK! PC Agent bundle size: ${(combinedBundle.length / 1024).toFixed(1)} KB`);
+console.log(`Build OK! Single-line minified PC Agent bundle: ${combinedBundle.length} chars (${(combinedBundle.length / 1024).toFixed(1)} KB)`);

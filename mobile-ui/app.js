@@ -146,17 +146,19 @@
       customUrl: cfg.customUrl
     });
 
-    const consoleScript = `(()=>{${bundle};startWebBridgeAgent(${cfgJson});})();`;
-    const bookmarklet = 'javascript:' + consoleScript
+    const consoleScript = `try{${bundle};startWebBridgeAgent(${cfgJson});}catch(e){alert('WebBridge 啟動失敗: '+(e&&e.message||e));}`;
+    const bookmarklet = 'javascript:(()=>{try{' + bundle
       .replace(/%/g, '%25')
       .replace(/#/g, '%23')
-      .replace(/\r?\n/g, '%0A')
-      .replace(/"/g, '%22');
+      .replace(/"/g, '%22')
+      .replace(/\r?\n/g, '') + ';startWebBridgeAgent(' + cfgJson.replace(/%/g, '%25').replace(/#/g, '%23').replace(/"/g, '%22') + ');}catch(e){alert(%22WebBridge 啟動失敗: %22+(e&&e.message||e));}})();';
 
     $('txtConsoleScript').value = consoleScript;
     $('txtBookmarklet').value = bookmarklet;
     $('linkBookmarklet').setAttribute('href', bookmarklet);
     $('linkBookmarklet').textContent = `⭐ WebBridge (${cfg.roomId || '未設定'})`;
+    const sizeEl = $('scriptSizeHint');
+    if (sizeEl) sizeEl.textContent = `腳本長度：${bookmarklet.length.toLocaleString()} 字元（單行無註解版）`;
   }
 
   // ==================== Status Bar ====================
@@ -734,6 +736,9 @@
 
   $('btnCopyConsole').onclick = () => copyText($('txtConsoleScript').value, 'F12 腳本');
   $('btnCopyBookmarklet').onclick = () => copyText($('txtBookmarklet').value, '書籤腳本');
+  if ($('btnCopyTestBm')) {
+    $('btnCopyTestBm').onclick = () => copyText("javascript:alert('WebBridge 書籤測試成功！目前網址：'+location.href)", '測試書籤');
+  }
   $('btnShareConsole').onclick = async () => {
     const script = $('txtConsoleScript').value;
     if (Bridge && typeof Bridge.shareText === 'function') {
