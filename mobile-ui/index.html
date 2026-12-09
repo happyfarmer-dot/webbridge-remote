@@ -4,13 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#0b1120" />
-  <title>WebBridge 遠端網頁操控</title>
+  <title>WebBridge 遠端操控</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <div class="app-shell" id="appShell">
     <!-- Top Header -->
-    <header class="topbar">
+    <header class="topbar" id="topbar">
       <div class="brand">
         <div class="brand-icon">WB</div>
         <div class="brand-info">
@@ -18,7 +18,7 @@
             WebBridge 遠端
             <span class="e2ee-tag">E2EE</span>
           </div>
-          <div class="brand-sub" id="pcPageTitle">尚未連接電腦網頁</div>
+          <div class="brand-sub" id="pcPageTitle">尚未連接電腦</div>
         </div>
       </div>
       <div class="status-pill" id="statusPill">
@@ -27,34 +27,93 @@
       </div>
     </header>
 
-    <!-- Main Scrollable Content -->
-    <main class="main-content">
-      <!-- ==================== TAB 1: CONNECT & SCRIPT ==================== -->
-      <section class="tab-pane active" id="tab-connect">
+    <!-- Main Content -->
+    <main class="main-content" id="mainContent">
+      <!-- ==================== TAB 1: REMOTE SCREEN + MOUSE/KEYBOARD ==================== -->
+      <section class="tab-pane active" id="tab-screen">
+        <!-- Mode & Screen Toolbar -->
+        <div class="remote-toolbar">
+          <div class="seg" style="flex:1;">
+            <button id="modeDirect" class="active" type="button">👆 直接觸控</button>
+            <button id="modeTrackpad" type="button">🖱️ 觸控板</button>
+          </div>
+          <button class="btn btn-outline btn-xs" id="btnSnap" title="立即重刷畫面">🔄</button>
+          <button class="btn btn-outline btn-xs" id="btnFullscreen" title="全螢幕放大">⛶</button>
+          <button class="btn btn-outline btn-xs" id="btnKeepAwake" title="螢幕常亮">☀️</button>
+        </div>
+
+        <!-- Projected Screen Stage -->
+        <div class="stage-wrap" id="stageWrap">
+          <video class="stage-media hidden" id="remoteVideo" autoplay playsinline muted></video>
+          <img class="stage-media hidden" id="remoteFrameImg" alt="電腦畫面" draggable="false" />
+          <div class="virtual-cursor hidden" id="virtualCursor"></div>
+          <div class="stage-empty" id="screenEmpty">
+            <div style="font-size:28px;">🖥️</div>
+            <div style="font-weight:700;color:#e2e8f0;">尚未收到電腦畫面</div>
+            <div>1. 先到「🔗 連線」啟動連線並複製腳本到電腦</div>
+            <div>2. 在電腦右下角浮動視窗點「📺 分享畫面」</div>
+            <button class="btn btn-primary btn-sm" id="btnReqScreen" style="pointer-events:auto;margin-top:6px;">🔄 重新請求畫面</button>
+          </div>
+          <button class="exit-fs-btn hidden" id="btnExitFs" type="button">✕ 結束全螢幕</button>
+        </div>
+
+        <div class="gesture-hint" id="gestureHint">
+          👆 輕點＝左鍵 ｜ 快點兩下＝雙擊 ｜ 長按＝右鍵 ｜ 單指滑動＝捲動頁面
+        </div>
+
+        <!-- Trackpad Mouse Buttons (shown in Trackpad mode) -->
+        <div class="mouse-btn-row hidden" id="mouseBtnRow">
+          <button class="btn btn-primary" id="btnMouseLeft" type="button">🖱️ 左鍵點擊</button>
+          <button class="btn btn-outline" id="btnMouseDbl" type="button">雙擊</button>
+          <button class="btn btn-outline" id="btnMouseRight" type="button">右鍵</button>
+        </div>
+
+        <!-- Keyboard Input Bar -->
+        <div class="kbd-card">
+          <div class="input-row">
+            <input type="text" id="inpQuickText" placeholder="輸入文字送到電腦游標處..." />
+            <button class="btn btn-primary btn-sm" id="btnQuickSend" type="button">輸入</button>
+            <button class="btn btn-success btn-sm" id="btnQuickSubmit" type="button">送出↵</button>
+          </div>
+          <div class="key-grid">
+            <button class="btn btn-sm" data-key="Enter" type="button">↵ Enter</button>
+            <button class="btn btn-sm" data-key="Backspace" type="button">⌫ 退格</button>
+            <button class="btn btn-sm" data-key="Tab" type="button">⇥ Tab</button>
+            <button class="btn btn-sm" data-key="Escape" type="button">⎋ Esc</button>
+            <button class="btn btn-sm" data-key="ArrowUp" type="button">↑</button>
+            <button class="btn btn-sm" data-key="ArrowDown" type="button">↓</button>
+            <button class="btn btn-sm" data-nav="back" type="button">◀ 上一頁</button>
+            <button class="btn btn-sm" data-nav="reload" type="button">🔄 重整</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: CONNECT & PC SCRIPT ==================== -->
+      <section class="tab-pane" id="tab-connect">
         <div class="card">
           <div class="card-title">
             <span>🔐 加密配對設定</span>
-            <button class="btn btn-outline btn-xs" id="btnRandomPair">🎲 重新產生</button>
+            <button class="btn btn-outline btn-xs" id="btnRandomPair" type="button">🎲 重新產生</button>
           </div>
           <div class="field">
             <label for="inpRoom">房間代碼（手機與電腦需一致）</label>
             <input type="text" id="inpRoom" placeholder="例如 WB-8K3P9A" autocomplete="off" />
           </div>
           <div class="field">
-            <label for="inpPass">端對端加密密碼（僅本機加解密，中繼站無法解讀）</label>
+            <label for="inpPass">端對端加密密碼（僅本機加解密）</label>
             <div class="input-row">
               <input type="password" id="inpPass" placeholder="請輸入配對密碼" autocomplete="off" />
               <button class="btn btn-outline btn-sm" id="btnTogglePass" type="button">顯示</button>
             </div>
           </div>
           <div class="field">
-            <label for="selTransport">跨網路連線通道（支援 4G/5G 連回公司）</label>
+            <label for="selTransport">跨網路連線通道</label>
             <select id="selTransport">
-              <option value="emqx">EMQX WSS（高速預設）</option>
-              <option value="shiftr443">Shiftr WSS（標準 443 埠・公司防火牆穿透）</option>
-              <option value="ntfy443">純 HTTPS 443（免 WebSocket・超嚴格 Proxy 穿透）</option>
+              <option value="shiftr443">Shiftr WSS（標準 443 埠・公司防火牆推薦）</option>
+              <option value="emqx">EMQX WSS（高速通道）</option>
+              <option value="ntfy443">純 HTTPS 443（免 WebSocket 防火牆穿透）</option>
               <option value="hivemq">HiveMQ WSS（備援節點）</option>
-              <option value="custom">自架私有中繼（Cloudflare Worker / Node WSS）</option>
+              <option value="custom">自架私有中繼（Cloudflare / Node WSS）</option>
             </select>
           </div>
           <div class="field hidden" id="customUrlField">
@@ -62,228 +121,48 @@
             <input type="text" id="inpCustomUrl" placeholder="wss://your-relay.workers.dev" />
           </div>
           <div class="btn-row">
-            <button class="btn btn-primary" id="btnConnect">🔗 開始連線</button>
-            <button class="btn btn-danger hidden" id="btnDisconnect">⏹ 中斷連線</button>
-          </div>
-          <div class="hint" id="connHint">
-            提示：若公司防火牆封鎖 8084 埠，請切換成「Shiftr WSS（443 埠）」或「純 HTTPS 443」通道，並重新複製下方腳本到電腦。
+            <button class="btn btn-primary" id="btnConnect" type="button">🔗 開始連線</button>
+            <button class="btn btn-danger hidden" id="btnDisconnect" type="button">⏹ 中斷連線</button>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-title">
-            <span>💻 公司電腦端啟動腳本（免安裝、免擴充）</span>
-          </div>
-          <div class="hint">
-            以下腳本已內建你的加密房間與密碼，且<strong>零外部相依</strong>（不下載任何外部 JS）。請擇一方式在公司電腦的目標網頁執行：
-          </div>
-
+          <div class="card-title"><span>💻 公司電腦端啟動腳本（免安裝、免擴充）</span></div>
           <div class="field">
-            <label>方法一：F12 開發者工具 Console 腳本（最直接）</label>
-            <textarea class="code-box" id="txtConsoleScript" readonly></textarea>
-            <div class="btn-row">
-              <button class="btn btn-primary btn-sm" id="btnCopyConsole">📋 複製 F12 腳本</button>
-              <button class="btn btn-outline btn-sm" id="btnShareConsole">📤 傳送給電腦</button>
-            </div>
-          </div>
-
-          <div class="field">
-            <label>方法二：瀏覽器書籤腳本（Bookmarklet，存成書籤點一下即連線）</label>
+            <label>方法一：瀏覽器書籤腳本（存成書籤點一下即連線）</label>
             <textarea class="code-box" id="txtBookmarklet" readonly></textarea>
             <div class="hint" id="scriptSizeHint">腳本長度計算中...</div>
             <div class="btn-row">
-              <button class="btn btn-success btn-sm" id="btnCopyBookmarklet">⭐ 複製書籤網址</button>
-              <button class="btn btn-outline btn-sm" id="btnCopyTestBm">🧪 複製測試書籤</button>
-              <a class="bookmarklet-drag" id="linkBookmarklet" href="javascript:void(0)" title="在電腦瀏覽器可直接拖到書籤列">拖曳到書籤列</a>
+              <button class="btn btn-success btn-sm" id="btnCopyBookmarklet" type="button">⭐ 複製書籤網址</button>
+              <button class="btn btn-outline btn-sm" id="btnShareBookmarklet" type="button">📤 傳送給電腦</button>
             </div>
           </div>
-
-          <div class="warn-box">
-            ⚠️ <strong>避免「按書籤沒反應」的 3 個重點</strong>：<br>
-            1. <strong>請勿直接貼在 LINE 聊天室傳給電腦</strong>（LINE 超過 1 萬字會自動截斷，導致書籤壞掉沒反應！請改用 Email、Google Keep 或檔案傳輸）。<br>
-            2. <strong>必須在實際的網頁（http:// 或 https://）上點書籤</strong>，在瀏覽器「空白新分頁」點書籤會被瀏覽器忽略。<br>
-            3. 可先試「🧪 複製測試書籤」，確認該公司網頁允許執行書籤；若書籤被擋，請改按 <code>F12</code> → <code>Console</code> 貼上「方法一」腳本。
-          </div>
-        </div>
-      </section>
-
-      <!-- ==================== TAB 2: SCREEN & REMOTE PAD ==================== -->
-      <section class="tab-pane" id="tab-screen">
-        <div class="card">
-          <div class="card-title">
-            <span>📱 遠端畫面與觸控</span>
-            <button class="btn btn-outline btn-xs" id="btnRescanTop">🔄 重新掃描</button>
-          </div>
-
-          <div class="seg">
-            <button id="modeWireframe" class="active" type="button">🗺️ 互動版面圖（免視訊）</button>
-            <button id="modeVideo" type="button">📺 即時畫面（WebRTC）</button>
-          </div>
-
-          <div class="stage-wrap" id="stageWrap">
-            <div class="wireframe-stage" id="wireframeStage">
-              <div class="stage-empty" id="wireframeEmpty">
-                <div>等待電腦網頁回傳畫面元素...</div>
-                <div>請先連線並在公司電腦目標網頁執行腳本</div>
-              </div>
-            </div>
-            <video class="stage-video hidden" id="remoteVideo" autoplay playsinline muted></video>
-            <img class="stage-video hidden" id="remoteFrameImg" alt="遠端畫面" />
-            <div class="stage-empty hidden" id="videoEmpty">
-              <div>尚未收到即時視訊畫面</div>
-              <div>請在公司電腦右下角懸浮視窗點「📺 分享畫面」</div>
-              <div style="display:flex;gap:8px;margin-top:4px;pointer-events:auto;">
-                <button class="btn btn-primary btn-sm" id="btnReqVideo">請求視訊畫面</button>
-                <button class="btn btn-success btn-sm" id="btnReqFrame">🛡️ 防火牆穿透畫面</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="input-row">
-            <div class="seg" style="flex:1;">
-              <button class="click-mode active" data-mode="single" type="button">單擊</button>
-              <button class="click-mode" data-mode="dbl" type="button">雙擊</button>
-              <button class="click-mode" data-mode="right" type="button">右鍵</button>
-            </div>
-            <button class="btn btn-outline btn-sm" id="btnKeepAwake">☀️ 螢幕常亮：關</button>
-          </div>
-
-          <!-- Quick text injection bar -->
-          <div class="input-row">
-            <input type="text" id="inpQuickText" placeholder="輸入文字送到電腦網頁目前游標位置..." />
-            <button class="btn btn-primary btn-sm" id="btnQuickSend">輸入</button>
-            <button class="btn btn-success btn-sm" id="btnQuickSubmit">送出↵</button>
-          </div>
-
-          <!-- Quick scroll & key buttons -->
-          <div class="key-grid">
-            <button class="btn btn-sm" data-scroll="up">⬆️ 上捲</button>
-            <button class="btn btn-sm" data-scroll="down">⬇️ 下捲</button>
-            <button class="btn btn-sm" data-scroll="top">⏫ 頂端</button>
-            <button class="btn btn-sm" data-scroll="bottom">⏬ 底端</button>
-            <button class="btn btn-sm" data-key="Enter">↵ Enter</button>
-            <button class="btn btn-sm" data-key="Tab">⇥ Tab</button>
-            <button class="btn btn-sm" data-key="Escape">⎋ Esc</button>
-            <button class="btn btn-sm" data-key="Backspace">⌫ 退格</button>
-            <button class="btn btn-sm" data-key="ArrowUp">↑</button>
-            <button class="btn btn-sm" data-key="ArrowDown">↓</button>
-            <button class="btn btn-sm" data-nav="back">◀ 上一頁</button>
-            <button class="btn btn-sm" data-nav="forward">▶ 下一頁</button>
-          </div>
-        </div>
-      </section>
-
-      <!-- ==================== TAB 3: ELEMENTS & CONTENT ==================== -->
-      <section class="tab-pane" id="tab-elements">
-        <div class="card">
-          <div class="card-title">
-            <span>🧩 網頁互動元素清單</span>
-            <div style="display:flex;gap:6px;">
-              <button class="btn btn-outline btn-xs" id="btnScanView">掃描可視區</button>
-              <button class="btn btn-primary btn-xs" id="btnScanAll">掃描全頁</button>
-            </div>
-          </div>
-
-          <input type="text" id="inpElFilter" placeholder="搜尋按鈕名稱、輸入框或連結文字..." />
-
-          <div class="chips" id="elFilterChips">
-            <button class="chip active" data-kind="all">全部</button>
-            <button class="chip" data-kind="button">按鈕</button>
-            <button class="chip" data-kind="input">輸入框</button>
-            <button class="chip" data-kind="select">下拉選單</button>
-            <button class="chip" data-kind="link">連結</button>
-            <button class="chip" data-kind="toggle">勾選框</button>
-          </div>
-
-          <div class="el-list" id="elList">
-            <div class="hint">尚無元素資料，請連線後點擊「掃描可視區」或「掃描全頁」。</div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-title">
-            <span>📄 讀取網頁文字與表格</span>
-            <button class="btn btn-primary btn-xs" id="btnExtractContent">📥 立即擷取</button>
-          </div>
-          <div class="reader-box" id="pageReaderBox">點擊「立即擷取」可把公司電腦目前網頁上的文字與報表表格完整讀回手機查看。</div>
-          <div id="pageTablesBox"></div>
-        </div>
-      </section>
-
-      <!-- ==================== TAB 4: TOOLS, MACROS & WATCHER ==================== -->
-      <section class="tab-pane" id="tab-tools">
-        <!-- Clipboard Sync -->
-        <div class="card">
-          <div class="card-title"><span>📋 手機 ↔ 電腦剪貼簿同步</span></div>
-          <textarea id="txtClip" rows="3" placeholder="輸入要傳到公司電腦剪貼簿的文字..."></textarea>
-          <div class="btn-row">
-            <button class="btn btn-primary btn-sm" id="btnClipSend">📤 傳到電腦剪貼簿</button>
-            <button class="btn btn-outline btn-sm" id="btnClipRead">📥 讀取電腦文字</button>
-          </div>
-        </div>
-
-        <!-- Page Change Watcher -->
-        <div class="card">
-          <div class="card-title">
-            <span>🔔 網頁變動監控通知</span>
-            <span class="e2ee-tag hidden" id="watcherBadge">監控中</span>
-          </div>
-          <div class="hint">偵測公司網頁內容變動或出現特定關鍵字時，立刻發送推播通知到這支手機！</div>
           <div class="field">
-            <label for="inpWatchSel">CSS 選擇器（留空＝監控整個網頁）</label>
-            <input type="text" id="inpWatchSel" placeholder="例如 #status, .order-list（可留空）" />
-          </div>
-          <div class="input-row">
-            <div class="field" style="flex:2;">
-              <label for="inpWatchKw">關鍵字（留空＝任何變動都通知）</label>
-              <input type="text" id="inpWatchKw" placeholder="例如 已核准 / 異常" />
-            </div>
-            <div class="field" style="flex:1;">
-              <label for="inpWatchSec">間隔(秒)</label>
-              <input type="number" id="inpWatchSec" value="10" min="3" max="300" />
+            <label>方法二：F12 Console 腳本</label>
+            <textarea class="code-box" id="txtConsoleScript" readonly></textarea>
+            <div class="btn-row">
+              <button class="btn btn-primary btn-sm" id="btnCopyConsole" type="button">📋 複製 F12 腳本</button>
             </div>
           </div>
-          <div class="btn-row">
-            <button class="btn btn-success btn-sm" id="btnWatchStart">▶ 啟動監控</button>
-            <button class="btn btn-danger btn-sm" id="btnWatchStop">⏹ 停止監控</button>
+          <div class="warn-box">
+            ⚠️ 請勿直接貼在 LINE 聊天室傳送（會被截斷），請改用 Email 或雲端記事本傳到公司電腦。
           </div>
         </div>
 
-        <!-- Quick Macros -->
         <div class="card">
           <div class="card-title">
-            <span>⚡ 自訂快捷巨集</span>
-            <button class="btn btn-outline btn-xs" id="btnToggleNewMacro">＋ 新增巨集</button>
-          </div>
-          <div class="hidden" id="newMacroBox" style="display:flex;flex-direction:column;gap:8px;padding-top:4px;">
-            <input type="text" id="inpMacroName" placeholder="巨集名稱（例如：一鍵點確認送出）" />
-            <textarea class="code-box" id="inpMacroSteps" rows="4" placeholder='每行一個步驟，格式：
-clickText:確認
-wait:500
-clickText:送出'></textarea>
-            <div class="hint">支援指令：<code>clickText:按鈕文字</code>、<code>clickSelector:#id</code>、<code>inputSelector:#id|文字</code>、<code>wait:毫秒</code>、<code>key:Enter</code>、<code>scroll:500</code></div>
-            <button class="btn btn-primary btn-sm" id="btnSaveMacro">💾 儲存巨集</button>
-          </div>
-          <div id="macroList" style="display:flex;flex-direction:column;gap:7px;"></div>
-        </div>
-
-        <!-- Activity Log -->
-        <div class="card">
-          <div class="card-title">
-            <span>🧾 連線與操作紀錄</span>
-            <button class="btn btn-outline btn-xs" id="btnClearLog">清除</button>
+            <span>🧾 連線紀錄</span>
+            <button class="btn btn-outline btn-xs" id="btnClearLog" type="button">清除</button>
           </div>
           <div class="log-list" id="logList"></div>
         </div>
       </section>
     </main>
 
-    <!-- Bottom Navigation -->
-    <nav class="bottom-nav">
-      <button class="nav-btn active" data-tab="connect"><span class="ico">🔗</span><span>連線</span></button>
-      <button class="nav-btn" data-tab="screen"><span class="ico">🖥️</span><span>畫面</span></button>
-      <button class="nav-btn" data-tab="elements"><span class="ico">🧩</span><span>元素</span></button>
-      <button class="nav-btn" data-tab="tools"><span class="ico">🛠️</span><span>工具</span></button>
+    <!-- Bottom Navigation (2 clean tabs) -->
+    <nav class="bottom-nav" id="bottomNav">
+      <button class="nav-btn active" data-tab="screen" type="button"><span class="ico">🖥️</span><span>遙控畫面</span></button>
+      <button class="nav-btn" data-tab="connect" type="button"><span class="ico">🔗</span><span>連線設定</span></button>
     </nav>
   </div>
 

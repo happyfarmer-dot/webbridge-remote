@@ -1,17 +1,14 @@
 /**
- * WebBridge Remote - Mobile Controller App (Android APK + PWA)
+ * WebBridge Remote v2 - Mobile Screen Projection + Intuitive Mouse/Touchpad & Keyboard Controller
  */
 (function () {
   'use strict';
 
   const { WebBridgeChannel } = window.WebBridgeProtocol;
   const Bridge = window.AndroidBridge || null;
-
   const $ = (id) => document.getElementById(id);
 
-  // ==================== State ====================
   const STORAGE_KEY = 'webbridge_remote_v2_cfg';
-  const MACRO_KEY = 'webbridge_remote_v2_macros';
 
   const appState = {
     channel: null,
@@ -19,13 +16,14 @@
     pcOnline: false,
     pcTitle: '',
     pcUrl: '',
-    pageState: null,
-    screenMode: 'wireframe', // 'wireframe' | 'video'
-    clickMode: 'single',     // 'single' | 'dbl' | 'right'
-    elKindFilter: 'all',
+    touchMode: 'direct', // 'direct' | 'trackpad'
+    cursorNx: 0.5,
+    cursorNy: 0.5,
     keepAwake: false,
+    fullscreen: false,
     rtcPc: null,
-    hasVideo: false,
+    hasVideoFrames: false,
+    hasFrame: false,
     reqSeq: 1
   };
 
@@ -36,24 +34,25 @@
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
   }
 
   function haptic(ms) {
     try {
-      if (Bridge && typeof Bridge.vibrate === 'function') Bridge.vibrate(ms || 18);
-      else if (navigator.vibrate) navigator.vibrate(ms || 18);
+      if (Bridge && typeof Bridge.vibrate === 'function') Bridge.vibrate(ms || 16);
+      else if (navigator.vibrate) navigator.vibrate(ms || 16);
     } catch (_) {}
   }
 
   function addLog(msg, cls) {
     const box = $('logList');
+    if (!box) return;
     const item = document.createElement('div');
     const now = new Date().toTimeString().slice(0, 8);
     item.className = 'log-item' + (cls ? ' ' + cls : '');
     item.textContent = `[${now}] ${msg}`;
     box.prepend(item);
-    while (box.children.length > 40) box.lastChild.remove();
+    while (box.children.length > 35) box.lastChild.remove();
   }
 
   function genToken(len, prefix) {
@@ -86,16 +85,6 @@
     showToast(ok ? `已複製${label || '內容'}` : '複製失敗，請手動全選複製');
   }
 
-  function notifyUser(title, body) {
-    haptic(120);
-    if (Bridge && typeof Bridge.notify === 'function') {
-      try { Bridge.notify(title, body); } catch (_) {}
-    } else if ('Notification' in window && Notification.permission === 'granted') {
-      try { new Notification(title, { body }); } catch (_) {}
-    }
-    showToast(`🔔 ${title}: ${body.slice(0, 40)}`);
-  }
-
   // ==================== Config & PC Script Generation ====================
   function loadConfig() {
     let saved = null;
@@ -104,14 +93,14 @@
       saved = {
         roomId: genToken(6, 'WB-'),
         password: genToken(10, ''),
-        transportId: 'emqx',
+        transportId: 'shiftr443',
         customUrl: ''
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
     }
     $('inpRoom').value = saved.roomId;
     $('inpPass').value = saved.password;
-    $('selTransport').value = saved.transportId || 'emqx';
+    $('selTransport').value = saved.transportId || 'shiftr443';
     $('inpCustomUrl').value = saved.customUrl || '';
     toggleCustomUrlField();
     refreshGeneratedScripts();
@@ -127,8 +116,7 @@
   }
 
   function saveConfig() {
-    const cfg = getConfig();
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(getConfig()));
     refreshGeneratedScripts();
   }
 
@@ -155,47 +143,43 @@
 
     $('txtConsoleScript').value = consoleScript;
     $('txtBookmarklet').value = bookmarklet;
-    $('linkBookmarklet').setAttribute('href', bookmarklet);
-    $('linkBookmarklet').textContent = `⭐ WebBridge (${cfg.roomId || '未設定'})`;
     const sizeEl = $('scriptSizeHint');
-    if (sizeEl) sizeEl.textContent = `腳本長度：${bookmarklet.length.toLocaleString()} 字元（單行無註解版）`;
+    if (sizeEl) sizeEl.textContent = `輕量版腳本長度：${bookmarklet.length.toLocaleString()} 字元`;
   }
 
-  // ==================== Status Bar ====================
+  // ==================== Status & Connection ====================
   function updateStatusUI(connState, detail) {
     const dot = $('statusDot');
     const txt = $('statusText');
     const sub = $('pcPageTitle');
-
     dot.className = 'dot';
     if (connState === 'disconnected') {
       txt.textContent = '未連線';
-      sub.textContent = '尚未連接電腦網頁';
+      sub.textContent = '尚未連接電腦';
     } else if (connState === 'connecting' || connState === 'reconnecting') {
       dot.classList.add('connecting');
       txt.textContent = connState === 'reconnecting' ? '重連中' : '連線中';
       sub.textContent = detail || '正在建立加密通道...';
     } else if (connState === 'error') {
       dot.classList.add('error');
-      txt.textContent = '連線錯誤';
-      sub.textContent = detail || '請檢查網路或切換 443 通道';
+      txt.textContent = '連線異常';
+      sub.textContent = detail || '自動重連中...';
     } else if (connState === 'connected') {
       if (appState.pcOnline) {
         dot.classList.add('pc-online');
         txt.textContent = '電腦在線';
-        sub.textContent = appState.pcTitle || appState.pcUrl || '已連接公司電腦網頁';
+        sub.textContent = appState.pcTitle || appState.pcUrl || '已連接公司電腦';
       } else {
         dot.classList.add('connected');
         txt.textContent = '等待電腦';
-        sub.textContent = '通道已加密就緒，請在電腦執行腳本';
+        sub.textContent = '通道已就緒，請在電腦點書籤';
       }
     }
   }
 
-  // ==================== Channel Connection ====================
   function sendCmd(obj) {
     if (!appState.channel || !appState.connected) {
-      showToast('請先在「連線」分頁點擊開始連線');
+      showToast('請先到「🔗 連線設定」按開始連線');
       return false;
     }
     const reqId = 'r' + (appState.reqSeq++);
@@ -225,7 +209,7 @@
       onStatus: (state, detail) => {
         appState.connected = (state === 'connected');
         updateStatusUI(state, detail);
-        addLog(`通道狀態：${state}${detail ? ' (' + detail + ')' : ''}`, state === 'connected' ? 'ok' : (state === 'error' ? 'err' : ''));
+        addLog(`通道：${state}${detail ? ' (' + detail + ')' : ''}`, state === 'connected' ? 'ok' : (state === 'error' ? 'err' : ''));
         if (state === 'connected') {
           sendCmd({ type: 'hello' });
         }
@@ -236,7 +220,7 @@
     $('btnConnect').classList.add('hidden');
     $('btnDisconnect').classList.remove('hidden');
     appState.channel.connect();
-    haptic(25);
+    haptic(22);
   }
 
   function disconnectChannel(silent) {
@@ -256,7 +240,18 @@
     }
   }
 
-  // ==================== Handle Messages from PC ====================
+  // Auto-heal connection when returning to app or network switches (Wi-Fi <-> 4G/5G)
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && appState.channel) {
+      appState.channel.ensureAlive();
+      if (appState.connected) sendCmd({ type: 'frame_snap' });
+    }
+  });
+  window.addEventListener('online', () => {
+    if (appState.channel) appState.channel.ensureAlive();
+  });
+
+  // ==================== Handle PC Messages ====================
   async function handlePcMessage(msg) {
     if (!msg || !msg.type) return;
     appState.pcOnline = true;
@@ -268,50 +263,15 @@
         appState.pcUrl = msg.url || '';
         updateStatusUI('connected');
         if (msg.type === 'pc_ready') {
-          addLog('電腦端已上線：' + (msg.title || msg.url), 'ok');
-          showToast('電腦網頁已上線！');
-          sendCmd({ type: 'hello' });
-        }
-        break;
-
-      case 'page_state':
-        appState.pageState = msg;
-        appState.pcTitle = msg.title || '';
-        appState.pcUrl = msg.url || '';
-        updateStatusUI('connected');
-        $('watcherBadge').classList.toggle('hidden', !msg.watcherActive);
-        renderWireframe(msg);
-        if (!$('elList').contains(document.activeElement) || appState.forceRenderEl) {
-          appState.forceRenderEl = false;
-          renderElements(msg);
+          addLog('電腦已上線：' + (msg.title || msg.url), 'ok');
+          if (msg.sharing && !appState.hasFrame && !appState.hasVideoFrames) {
+            sendCmd({ type: 'frame_stream_start', intervalMs: 900 });
+          }
         }
         break;
 
       case 'ack':
-        addLog(msg.detail || (msg.ok ? '指令完成' : '指令失敗'), msg.ok ? 'ok' : 'err');
         if (!msg.ok && msg.detail) showToast(msg.detail);
-        break;
-
-      case 'page_content':
-        renderPageContent(msg);
-        addLog('已擷取網頁文字與表格', 'ok');
-        showToast('網頁內容已更新');
-        break;
-
-      case 'clipboard_data':
-        $('txtClip').value = msg.text || '';
-        addLog('已讀取電腦文字 (' + (msg.text || '').length + ' 字)', 'ok');
-        showToast(msg.text ? '已讀取電腦選取文字／剪貼簿' : '電腦端目前無選取文字');
-        break;
-
-      case 'macro_result':
-        (msg.logs || []).forEach(l => addLog('[巨集] ' + l, 'ok'));
-        showToast('巨集執行完成');
-        break;
-
-      case 'watcher_alert':
-        addLog(`🔔 監控觸發 [${msg.keyword}]: ${msg.snippet || ''}`, 'alert');
-        notifyUser(msg.title || '公司網頁變動', `${msg.keyword}: ${msg.snippet || ''}`);
         break;
 
       case 'rtc_status':
@@ -333,45 +293,27 @@
 
       case 'screen_frame':
         if (msg.dataUrl) {
-          const img = $('remoteFrameImg');
-          img.src = msg.dataUrl;
+          $('remoteFrameImg').src = msg.dataUrl;
           appState.hasFrame = true;
-          if (!appState.hasVideoFrames) {
-            appState.screenMode = 'video';
-            updateScreenModeUI();
-          }
+          updateScreenUI();
         }
         break;
     }
   }
 
-  // ==================== WebRTC Receiver + Automatic Firewall-Bypass Fallback ====================
-  let rtcWatchdog = null;
-
+  // ==================== WebRTC + Frame UI ====================
   function closeRtc() {
-    if (rtcWatchdog) { clearTimeout(rtcWatchdog); rtcWatchdog = null; }
-    if (appState.rtcPc) {
-      try { appState.rtcPc.close(); } catch (_) {}
-      appState.rtcPc = null;
-    }
-    appState.hasVideo = false;
+    if (appState.rtcPc) { try { appState.rtcPc.close(); } catch (_) {} appState.rtcPc = null; }
     appState.hasVideoFrames = false;
     appState.hasFrame = false;
-    const vid = $('remoteVideo');
-    vid.srcObject = null;
-    const img = $('remoteFrameImg');
-    if (img) img.removeAttribute('src');
-    updateScreenModeUI();
+    $('remoteVideo').srcObject = null;
+    $('remoteFrameImg').removeAttribute('src');
+    updateScreenUI();
   }
 
   async function handleRtcOffer(sdp) {
-    closeRtc();
-    const pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' }
-      ]
-    });
+    if (appState.rtcPc) { try { appState.rtcPc.close(); } catch (_) {} }
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
     appState.rtcPc = pc;
     pc.ontrack = (ev) => {
       const vid = $('remoteVideo');
@@ -379,37 +321,15 @@
       vid.onloadeddata = () => {
         if (vid.videoWidth > 0) {
           appState.hasVideoFrames = true;
-          if (rtcWatchdog) { clearTimeout(rtcWatchdog); rtcWatchdog = null; }
           sendCmd({ type: 'frame_stream_stop' });
-          updateScreenModeUI();
-          addLog('已接收到 WebRTC 即時畫面！', 'ok');
+          updateScreenUI();
+          addLog('已切換為 WebRTC 高速即時畫面', 'ok');
         }
       };
       vid.play().catch(() => {});
-      appState.hasVideo = true;
-      appState.screenMode = 'video';
-      updateScreenModeUI();
-
-      // If corporate firewall blocks WebRTC UDP (no video frames within 3.5s), auto-fallback to E2EE Frame Stream!
-      if (rtcWatchdog) clearTimeout(rtcWatchdog);
-      rtcWatchdog = setTimeout(() => {
-        if (!appState.hasVideoFrames && appState.connected) {
-          addLog('公司防火牆阻擋 WebRTC UDP，自動切換為「E2EE 防火牆穿透畫面模式」', 'ok');
-          showToast('🛡️ 已自動切換為防火牆穿透畫面模式');
-          sendCmd({ type: 'frame_stream_start', intervalMs: 1200 });
-        }
-      }, 3500);
     };
     pc.onicecandidate = (ev) => {
       if (ev.candidate) sendCmd({ type: 'rtc_ice', candidate: ev.candidate });
-    };
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-        if (!appState.hasVideoFrames && appState.connected) {
-          addLog('WebRTC 連線被阻擋，切換至 E2EE 穿透畫面串流', 'ok');
-          sendCmd({ type: 'frame_stream_start', intervalMs: 1200 });
-        }
-      }
     };
     await pc.setRemoteDescription(new RTCSessionDescription(sdp));
     const answer = await pc.createAnswer();
@@ -417,360 +337,310 @@
     sendCmd({ type: 'rtc_answer', sdp: pc.localDescription });
   }
 
-  // ==================== Screen & Wireframe Rendering ====================
-  function updateScreenModeUI() {
-    const isVideo = appState.screenMode === 'video';
-    const showRtcVid = isVideo && appState.hasVideoFrames;
-    const showFrameImg = isVideo && !showRtcVid && appState.hasFrame;
-    const showEmpty = isVideo && !showRtcVid && !showFrameImg;
-    $('modeWireframe').classList.toggle('active', !isVideo);
-    $('modeVideo').classList.toggle('active', isVideo);
-    $('wireframeStage').classList.toggle('hidden', isVideo);
-    $('remoteVideo').classList.toggle('hidden', !showRtcVid);
-    $('remoteFrameImg').classList.toggle('hidden', !showFrameImg);
-    $('videoEmpty').classList.toggle('hidden', !showEmpty);
+  function updateScreenUI() {
+    const showVid = appState.hasVideoFrames;
+    const showImg = !showVid && appState.hasFrame;
+    const hasAny = showVid || showImg;
+    $('remoteVideo').classList.toggle('hidden', !showVid);
+    $('remoteFrameImg').classList.toggle('hidden', !showImg);
+    $('screenEmpty').classList.toggle('hidden', hasAny);
+    $('virtualCursor').classList.toggle('hidden', !hasAny || appState.touchMode !== 'trackpad');
+    if (hasAny && appState.touchMode === 'trackpad') positionCursorEl();
   }
 
-  function spawnTapDot(container, px, py) {
+  // ==================== Coordinate Mapping (object-fit: contain aware) ====================
+  function getMediaBox() {
+    const stage = $('stageWrap');
+    const rect = stage.getBoundingClientRect();
+    let natW = 0, natH = 0;
+    if (appState.hasVideoFrames) {
+      natW = $('remoteVideo').videoWidth;
+      natH = $('remoteVideo').videoHeight;
+    } else if (appState.hasFrame) {
+      natW = $('remoteFrameImg').naturalWidth;
+      natH = $('remoteFrameImg').naturalHeight;
+    }
+    let vx = 0, vy = 0, vw = rect.width, vh = rect.height;
+    if (natW && natH) {
+      const mediaRatio = natW / natH;
+      const boxRatio = rect.width / rect.height;
+      if (mediaRatio > boxRatio) {
+        vh = rect.width / mediaRatio;
+        vy = (rect.height - vh) / 2;
+      } else {
+        vw = rect.height * mediaRatio;
+        vx = (rect.width - vw) / 2;
+      }
+    }
+    return { left: rect.left + vx, top: rect.top + vy, width: vw, height: vh, stageRect: rect };
+  }
+
+  function clientToNorm(clientX, clientY) {
+    const box = getMediaBox();
+    const nx = Math.max(0, Math.min(1, (clientX - box.left) / Math.max(1, box.width)));
+    const ny = Math.max(0, Math.min(1, (clientY - box.top) / Math.max(1, box.height)));
+    return { nx: +nx.toFixed(4), ny: +ny.toFixed(4) };
+  }
+
+  function positionCursorEl() {
+    const box = getMediaBox();
+    const px = (box.left - box.stageRect.left) + appState.cursorNx * box.width;
+    const py = (box.top - box.stageRect.top) + appState.cursorNy * box.height;
+    const cur = $('virtualCursor');
+    cur.style.left = px + 'px';
+    cur.style.top = py + 'px';
+  }
+
+  function spawnTapDot(clientX, clientY) {
+    const rect = $('stageWrap').getBoundingClientRect();
     const d = document.createElement('div');
     d.className = 'tap-dot';
-    d.style.left = px + 'px';
-    d.style.top = py + 'px';
-    container.appendChild(d);
-    setTimeout(() => d.remove(), 420);
+    d.style.left = (clientX - rect.left) + 'px';
+    d.style.top = (clientY - rect.top) + 'px';
+    $('stageWrap').appendChild(d);
+    setTimeout(() => d.remove(), 400);
   }
 
-  function renderWireframe(ps) {
-    const stage = $('wireframeStage');
-    stage.innerHTML = '';
-    if (!ps || (!ps.elements.length && !ps.blocks.length)) {
-      const empty = document.createElement('div');
-      empty.className = 'stage-empty';
-      empty.textContent = '目前可視區域沒有偵測到互動元素，請嘗試捲動或點重新掃描。';
-      stage.appendChild(empty);
-      return;
-    }
+  // ==================== Intuitive Touch & Mouse Gesture Engine ====================
+  const stage = $('stageWrap');
+  let touchState = null;
+  let lastTapTime = 0;
+  let lastTapX = 0;
+  let lastTapY = 0;
+  let longPressTimer = null;
+  let lastScrollSend = 0;
+  let lastHoverSend = 0;
+  let pendingDx = 0;
+  let pendingDy = 0;
 
-    // Adjust stage aspect ratio to approximate PC viewport
-    if (ps.vw && ps.vh) {
-      const ratio = Math.max(0.8, Math.min(2.1, ps.vw / ps.vh));
-      $('stageWrap').style.aspectRatio = ratio.toFixed(3);
-    }
-
-    (ps.blocks || []).forEach(b => {
-      const div = document.createElement('div');
-      div.className = 'wf-block';
-      div.style.left = (b.nx * 100) + '%';
-      div.style.top = (b.ny * 100) + '%';
-      div.style.width = Math.max(4, b.nw * 100) + '%';
-      div.style.height = Math.max(3, b.nh * 100) + '%';
-      div.textContent = b.text;
-      stage.appendChild(div);
-    });
-
-    (ps.elements || []).forEach(el => {
-      if (!el.inView) return;
-      const btn = document.createElement('div');
-      btn.className = `wf-el kind-${el.kind}`;
-      btn.style.left = (el.nx * 100) + '%';
-      btn.style.top = (el.ny * 100) + '%';
-      btn.style.width = Math.max(4, el.nw * 100) + '%';
-      btn.style.height = Math.max(4, el.nh * 100) + '%';
-      btn.textContent = el.label;
-      btn.title = `${el.label} (${el.kind})`;
-      btn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        haptic(20);
-        const rect = stage.getBoundingClientRect();
-        spawnTapDot(stage, ev.clientX - rect.left, ev.clientY - rect.top);
-        sendCmd({
-          type: 'click_el',
-          wbId: el.id,
-          selector: el.sel,
-          dbl: appState.clickMode === 'dbl'
-        });
-        showToast('點擊：' + el.label.slice(0, 22));
-      });
-      stage.appendChild(btn);
-    });
+  function flushScroll(nx, ny) {
+    if (!pendingDx && !pendingDy) return;
+    sendCmd({ type: 'scroll_at', nx, ny, dx: Math.round(pendingDx), dy: Math.round(pendingDy) });
+    pendingDx = 0;
+    pendingDy = 0;
+    lastScrollSend = Date.now();
   }
 
-  // Click anywhere on wireframe background -> normalized coordinate click
-  $('wireframeStage').addEventListener('click', (ev) => {
-    const rect = $('wireframeStage').getBoundingClientRect();
-    const nx = (ev.clientX - rect.left) / rect.width;
-    const ny = (ev.clientY - rect.top) / rect.height;
-    haptic(18);
-    spawnTapDot($('wireframeStage'), ev.clientX - rect.left, ev.clientY - rect.top);
-    sendCmd({
-      type: 'click_at',
-      nx: +nx.toFixed(4),
-      ny: +ny.toFixed(4),
-      dbl: appState.clickMode === 'dbl',
-      right: appState.clickMode === 'right'
-    });
-  });
+  function onPointerStart(pts) {
+    if (!appState.hasFrame && !appState.hasVideoFrames) return;
+    clearTimeout(longPressTimer);
+    const p0 = pts[0];
+    const now = Date.now();
+    touchState = {
+      count: pts.length,
+      startX: p0.clientX,
+      startY: p0.clientY,
+      lastX: p0.clientX,
+      lastY: p0.clientY,
+      moved: false,
+      longPressed: false,
+      startTime: now
+    };
 
-  // Click on WebRTC video -> account for object-fit:contain letterboxing
-  $('remoteVideo').addEventListener('click', (ev) => {
-    const vid = $('remoteVideo');
-    const rect = vid.getBoundingClientRect();
-    let vx = 0, vy = 0, vw = rect.width, vh = rect.height;
-    if (vid.videoWidth && vid.videoHeight) {
-      const videoRatio = vid.videoWidth / vid.videoHeight;
-      const boxRatio = rect.width / rect.height;
-      if (videoRatio > boxRatio) {
-        vh = rect.width / videoRatio;
-        vy = (rect.height - vh) / 2;
-      } else {
-        vw = rect.height * videoRatio;
-        vx = (rect.width - vw) / 2;
-      }
-    }
-    const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left - vx) / vw));
-    const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top - vy) / vh));
-    haptic(20);
-    spawnTapDot($('stageWrap'), ev.clientX - rect.left, ev.clientY - rect.top);
-    sendCmd({
-      type: 'click_at',
-      nx: +nx.toFixed(4),
-      ny: +ny.toFixed(4),
-      dbl: appState.clickMode === 'dbl',
-      right: appState.clickMode === 'right'
-    });
-  });
-
-  // Click on E2EE Frame Image -> map coordinates & request immediate refresh
-  $('remoteFrameImg').addEventListener('click', (ev) => {
-    const img = $('remoteFrameImg');
-    const rect = img.getBoundingClientRect();
-    let vx = 0, vy = 0, vw = rect.width, vh = rect.height;
-    if (img.naturalWidth && img.naturalHeight) {
-      const imgRatio = img.naturalWidth / img.naturalHeight;
-      const boxRatio = rect.width / rect.height;
-      if (imgRatio > boxRatio) {
-        vh = rect.width / imgRatio;
-        vy = (rect.height - vh) / 2;
-      } else {
-        vw = rect.height * imgRatio;
-        vx = (rect.width - vw) / 2;
-      }
-    }
-    const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left - vx) / vw));
-    const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top - vy) / vh));
-    haptic(20);
-    spawnTapDot($('stageWrap'), ev.clientX - rect.left, ev.clientY - rect.top);
-    sendCmd({
-      type: 'click_at',
-      nx: +nx.toFixed(4),
-      ny: +ny.toFixed(4),
-      dbl: appState.clickMode === 'dbl',
-      right: appState.clickMode === 'right'
-    });
-    setTimeout(() => sendCmd({ type: 'frame_snap' }), 350);
-  });
-
-  // ==================== Elements List Rendering ====================
-  function renderElements(ps) {
-    const container = $('elList');
-    const q = ($('inpElFilter').value || '').trim().toLowerCase();
-    const kind = appState.elKindFilter;
-    const list = (ps && ps.elements ? ps.elements : []).filter(el => {
-      if (kind !== 'all' && el.kind !== kind) return false;
-      if (q && !el.label.toLowerCase().includes(q) && !(el.value || '').toLowerCase().includes(q)) return false;
-      return true;
-    });
-
-    container.innerHTML = '';
-    if (!list.length) {
-      container.innerHTML = '<div class="hint">找不到符合條件的網頁元素。</div>';
-      return;
-    }
-
-    const kindLabel = { button: '按鈕', input: '輸入框', select: '下拉', link: '連結', toggle: '勾選' };
-
-    list.forEach(el => {
-      const card = document.createElement('div');
-      card.className = 'el-item';
-
-      const head = document.createElement('div');
-      head.className = 'el-head';
-      const name = document.createElement('div');
-      name.className = 'el-name';
-      name.textContent = el.label;
-      const tag = document.createElement('span');
-      tag.className = `el-tag ${el.kind}`;
-      tag.textContent = kindLabel[el.kind] || el.kind;
-      head.append(name, tag);
-      card.appendChild(head);
-
-      if (el.kind === 'input') {
-        const row = document.createElement('div');
-        row.className = 'input-row';
-        const inp = document.createElement('input');
-        inp.type = el.inputType === 'password' ? 'password' : 'text';
-        inp.placeholder = el.label;
-        if (el.inputType !== 'password') inp.value = el.value || '';
-        const bFill = document.createElement('button');
-        bFill.className = 'btn btn-primary btn-xs';
-        bFill.textContent = '填入';
-        bFill.onclick = () => {
-          haptic(18);
-          sendCmd({ type: 'input_text', wbId: el.id, selector: el.sel, text: inp.value, submit: false });
-        };
-        const bSub = document.createElement('button');
-        bSub.className = 'btn btn-success btn-xs';
-        bSub.textContent = '送出↵';
-        bSub.onclick = () => {
-          haptic(22);
-          sendCmd({ type: 'input_text', wbId: el.id, selector: el.sel, text: inp.value, submit: true });
-        };
-        row.append(inp, bFill, bSub);
-        card.appendChild(row);
-      } else if (el.kind === 'select' && Array.isArray(el.options)) {
-        const row = document.createElement('div');
-        row.className = 'input-row';
-        const sel = document.createElement('select');
-        el.options.forEach(o => {
-          const opt = document.createElement('option');
-          opt.value = o.v;
-          opt.textContent = o.t;
-          if (o.v === el.value) opt.selected = true;
-          sel.appendChild(opt);
-        });
-        const bApply = document.createElement('button');
-        bApply.className = 'btn btn-primary btn-xs';
-        bApply.textContent = '套用';
-        bApply.onclick = () => {
-          haptic(18);
-          sendCmd({ type: 'input_text', wbId: el.id, selector: el.sel, text: sel.value });
-        };
-        row.append(sel, bApply);
-        card.appendChild(row);
-      } else {
-        const row = document.createElement('div');
-        row.className = 'btn-row';
-        const bClick = document.createElement('button');
-        bClick.className = 'btn btn-primary btn-xs';
-        bClick.textContent = el.kind === 'toggle' ? (el.checked ? '☑ 取消勾選' : '☐ 勾選') : '👆 點擊';
-        bClick.onclick = () => {
-          haptic(20);
-          sendCmd({ type: 'click_el', wbId: el.id, selector: el.sel });
-        };
-        row.appendChild(bClick);
-        card.appendChild(row);
-      }
-
-      container.appendChild(card);
-    });
-  }
-
-  function renderPageContent(msg) {
-    $('pageReaderBox').textContent = `【${msg.title || '網頁'}】\n${msg.url || ''}\n\n${msg.text || '(無文字內容)'}`;
-    const tBox = $('pageTablesBox');
-    tBox.innerHTML = '';
-    (msg.tables || []).forEach((rows, idx) => {
-      const cap = document.createElement('div');
-      cap.className = 'hint';
-      cap.style.marginTop = '8px';
-      cap.textContent = `表格 #${idx + 1}`;
-      const tbl = document.createElement('table');
-      tbl.className = 'data-table';
-      rows.forEach((r, ri) => {
-        const tr = document.createElement('tr');
-        r.forEach(cell => {
-          const td = document.createElement(ri === 0 ? 'th' : 'td');
-          td.textContent = cell;
-          tr.appendChild(td);
-        });
-        tbl.appendChild(tr);
-      });
-      tBox.append(cap, tbl);
-    });
-  }
-
-  // ==================== Macros ====================
-  function loadMacros() {
-    let list = null;
-    try { list = JSON.parse(localStorage.getItem(MACRO_KEY) || 'null'); } catch (_) {}
-    if (!Array.isArray(list)) {
-      list = [
-        {
-          id: 'm_demo_1',
-          name: '範例：往下捲動並點擊「確認」',
-          steps: [
-            { op: 'scroll', value: '500' },
-            { op: 'wait', ms: 400 },
-            { op: 'clickText', value: '確認' }
-          ]
+    // Long press = right click (in direct mode with 1 finger)
+    if (pts.length === 1 && appState.touchMode === 'direct') {
+      longPressTimer = setTimeout(() => {
+        if (touchState && !touchState.moved) {
+          touchState.longPressed = true;
+          haptic(40);
+          const { nx, ny } = clientToNorm(touchState.startX, touchState.startY);
+          spawnTapDot(touchState.startX, touchState.startY);
+          sendCmd({ type: 'click_at', nx, ny, right: true });
+          showToast('🖱️ 右鍵點擊');
         }
-      ];
-      localStorage.setItem(MACRO_KEY, JSON.stringify(list));
+      }, 480);
     }
-    return list;
   }
 
-  function renderMacros() {
-    const list = loadMacros();
-    const box = $('macroList');
-    box.innerHTML = '';
-    if (!list.length) {
-      box.innerHTML = '<div class="hint">尚未建立巨集，點右上角「＋ 新增巨集」建立常用流程。</div>';
+  function onPointerMove(pts) {
+    if (!touchState) return;
+    const p0 = pts[0];
+    const dx = p0.clientX - touchState.lastX;
+    const dy = p0.clientY - touchState.lastY;
+    const totalDist = Math.hypot(p0.clientX - touchState.startX, p0.clientY - touchState.startY);
+    if (totalDist > 8) {
+      touchState.moved = true;
+      clearTimeout(longPressTimer);
+    }
+    touchState.lastX = p0.clientX;
+    touchState.lastY = p0.clientY;
+
+    if (!touchState.moved) return;
+
+    if (appState.touchMode === 'direct') {
+      // Natural mobile scrolling: finger drags up -> page scrolls down (dy negative -> scroll positive)
+      pendingDx += -dx * 2.2;
+      pendingDy += -dy * 2.4;
+      if (Date.now() - lastScrollSend > 90) {
+        const { nx, ny } = clientToNorm(touchState.startX, touchState.startY);
+        flushScroll(nx, ny);
+      }
+    } else {
+      // Trackpad mode: 2 fingers = scroll, 1 finger = move virtual mouse cursor
+      if (pts.length >= 2) {
+        pendingDx += -dx * 2.2;
+        pendingDy += -dy * 2.4;
+        if (Date.now() - lastScrollSend > 90) {
+          flushScroll(appState.cursorNx, appState.cursorNy);
+        }
+      } else {
+        const box = getMediaBox();
+        const sens = 1.35;
+        appState.cursorNx = Math.max(0, Math.min(1, appState.cursorNx + (dx * sens) / Math.max(1, box.width)));
+        appState.cursorNy = Math.max(0, Math.min(1, appState.cursorNy + (dy * sens) / Math.max(1, box.height)));
+        positionCursorEl();
+        if (Date.now() - lastHoverSend > 120) {
+          sendCmd({ type: 'hover_at', nx: +appState.cursorNx.toFixed(4), ny: +appState.cursorNy.toFixed(4) });
+          lastHoverSend = Date.now();
+        }
+      }
+    }
+  }
+
+  function onPointerEnd() {
+    clearTimeout(longPressTimer);
+    if (!touchState) return;
+    const ts = touchState;
+    touchState = null;
+
+    if (ts.moved) {
+      if (appState.touchMode === 'direct') {
+        const { nx, ny } = clientToNorm(ts.startX, ts.startY);
+        flushScroll(nx, ny);
+      } else {
+        flushScroll(appState.cursorNx, appState.cursorNy);
+      }
       return;
     }
-    list.forEach(m => {
-      const row = document.createElement('div');
-      row.className = 'macro-card';
-      const info = document.createElement('div');
-      info.innerHTML = `<div style="font-weight:700;font-size:13px;">${escapeHtml(m.name)}</div><div class="hint">${m.steps.length} 個步驟</div>`;
-      const acts = document.createElement('div');
-      acts.style.cssText = 'display:flex;gap:6px;';
-      const bRun = document.createElement('button');
-      bRun.className = 'btn btn-success btn-xs';
-      bRun.textContent = '▶ 執行';
-      bRun.onclick = () => {
-        haptic(25);
-        sendCmd({ type: 'run_macro', steps: m.steps });
-      };
-      const bDel = document.createElement('button');
-      bDel.className = 'btn btn-danger btn-xs';
-      bDel.textContent = '刪';
-      bDel.onclick = () => {
-        const next = loadMacros().filter(x => x.id !== m.id);
-        localStorage.setItem(MACRO_KEY, JSON.stringify(next));
-        renderMacros();
-      };
-      acts.append(bRun, bDel);
-      row.append(info, acts);
-      box.appendChild(row);
-    });
+
+    if (ts.longPressed) return;
+
+    // Single tap or double tap
+    const now = Date.now();
+    const isDbl = (now - lastTapTime < 300) && (Math.hypot(ts.startX - lastTapX, ts.startY - lastTapY) < 30);
+    lastTapTime = now;
+    lastTapX = ts.startX;
+    lastTapY = ts.startY;
+
+    haptic(18);
+    if (appState.touchMode === 'direct') {
+      const { nx, ny } = clientToNorm(ts.startX, ts.startY);
+      appState.cursorNx = nx;
+      appState.cursorNy = ny;
+      spawnTapDot(ts.startX, ts.startY);
+      sendCmd({ type: 'click_at', nx, ny, dbl: isDbl, right: false });
+    } else {
+      const cur = $('virtualCursor');
+      cur.classList.add('clicking');
+      setTimeout(() => cur.classList.remove('clicking'), 140);
+      sendCmd({ type: 'click_at', nx: +appState.cursorNx.toFixed(4), ny: +appState.cursorNy.toFixed(4), dbl: isDbl, right: false });
+    }
   }
 
-  function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  // Touch events (Android WebView / Mobile)
+  stage.addEventListener('touchstart', (e) => {
+    if (e.target.closest('button')) return;
+    e.preventDefault();
+    onPointerStart(e.touches);
+  }, { passive: false });
+
+  stage.addEventListener('touchmove', (e) => {
+    if (!touchState) return;
+    e.preventDefault();
+    onPointerMove(e.touches);
+  }, { passive: false });
+
+  stage.addEventListener('touchend', (e) => {
+    if (!touchState) return;
+    e.preventDefault();
+    if (e.touches.length === 0) onPointerEnd();
+  }, { passive: false });
+
+  // Mouse fallback (for desktop browser testing)
+  let mouseDown = false;
+  stage.addEventListener('mousedown', (e) => {
+    if (e.target.closest('button')) return;
+    mouseDown = true;
+    onPointerStart([e]);
+  });
+  window.addEventListener('mousemove', (e) => { if (mouseDown) onPointerMove([e]); });
+  window.addEventListener('mouseup', () => { if (mouseDown) { mouseDown = false; onPointerEnd(); } });
+
+  // ==================== UI Wiring ====================
+  function setTouchMode(mode) {
+    appState.touchMode = mode;
+    $('modeDirect').classList.toggle('active', mode === 'direct');
+    $('modeTrackpad').classList.toggle('active', mode === 'trackpad');
+    $('mouseBtnRow').classList.toggle('hidden', mode !== 'trackpad');
+    $('gestureHint').textContent = mode === 'direct'
+      ? '👆 輕點＝左鍵 ｜ 快點兩下＝雙擊 ｜ 長按＝右鍵 ｜ 單指滑動＝捲動頁面'
+      : '🖱️ 單指滑動＝移動游標 ｜ 輕點＝左鍵 ｜ 雙指滑動＝捲動頁面';
+    updateScreenUI();
+    haptic(12);
   }
 
-  function parseMacroLines(raw) {
-    const steps = [];
-    String(raw || '').split('\n').forEach(line => {
-      const t = line.trim();
-      if (!t || !t.includes(':')) return;
-      const idx = t.indexOf(':');
-      const op = t.slice(0, idx).trim();
-      const val = t.slice(idx + 1).trim();
-      if (op === 'wait') steps.push({ op: 'wait', ms: parseInt(val, 10) || 500 });
-      else if (op === 'inputSelector') {
-        const parts = val.split('|');
-        steps.push({ op: 'inputSelector', selector: (parts[0] || '').trim(), value: parts.slice(1).join('|') });
-      } else if (['clickText', 'clickSelector', 'key', 'scroll'].includes(op)) {
-        steps.push({ op, value: val });
-      }
-    });
-    return steps;
-  }
+  $('modeDirect').onclick = () => setTouchMode('direct');
+  $('modeTrackpad').onclick = () => setTouchMode('trackpad');
 
-  // ==================== Event Wiring ====================
-  // Bottom navigation
+  $('btnMouseLeft').onclick = () => {
+    haptic(18);
+    sendCmd({ type: 'click_at', nx: +appState.cursorNx.toFixed(4), ny: +appState.cursorNy.toFixed(4) });
+  };
+  $('btnMouseDbl').onclick = () => {
+    haptic(22);
+    sendCmd({ type: 'click_at', nx: +appState.cursorNx.toFixed(4), ny: +appState.cursorNy.toFixed(4), dbl: true });
+  };
+  $('btnMouseRight').onclick = () => {
+    haptic(25);
+    sendCmd({ type: 'click_at', nx: +appState.cursorNx.toFixed(4), ny: +appState.cursorNy.toFixed(4), right: true });
+  };
+
+  $('btnSnap').onclick = () => { haptic(14); sendCmd({ type: 'frame_snap' }); };
+  $('btnReqScreen').onclick = () => { haptic(18); sendCmd({ type: 'frame_stream_start', intervalMs: 900 }); };
+
+  function setFullscreen(on) {
+    appState.fullscreen = on;
+    $('appShell').classList.toggle('fullscreen-mode', on);
+    $('btnExitFs').classList.toggle('hidden', !on);
+    setTimeout(() => { if (appState.touchMode === 'trackpad') positionCursorEl(); }, 60);
+  }
+  $('btnFullscreen').onclick = () => setFullscreen(true);
+  $('btnExitFs').onclick = () => setFullscreen(false);
+
+  $('btnKeepAwake').onclick = () => {
+    appState.keepAwake = !appState.keepAwake;
+    $('btnKeepAwake').classList.toggle('active', appState.keepAwake);
+    if (Bridge && typeof Bridge.setKeepScreenOn === 'function') Bridge.setKeepScreenOn(appState.keepAwake);
+    showToast(appState.keepAwake ? '☀️ 螢幕常亮已開啟' : '螢幕常亮已關閉');
+    haptic(14);
+  };
+
+  // Keyboard & Navigation
+  $('btnQuickSend').onclick = () => {
+    const txt = $('inpQuickText').value;
+    if (!txt) return;
+    haptic(16);
+    sendCmd({ type: 'input_text', text: txt, submit: false });
+    $('inpQuickText').value = '';
+  };
+  $('btnQuickSubmit').onclick = () => {
+    const txt = $('inpQuickText').value;
+    haptic(20);
+    if (txt) {
+      sendCmd({ type: 'input_text', text: txt, submit: true });
+      $('inpQuickText').value = '';
+    } else {
+      sendCmd({ type: 'send_key', key: 'Enter' });
+    }
+  };
+  document.querySelectorAll('[data-key]').forEach(btn => {
+    btn.onclick = () => { haptic(14); sendCmd({ type: 'send_key', key: btn.dataset.key }); };
+  });
+  document.querySelectorAll('[data-nav]').forEach(btn => {
+    btn.onclick = () => { haptic(18); sendCmd({ type: 'navigate', action: btn.dataset.nav }); };
+  });
+
+  // Bottom tabs
   document.querySelectorAll('.nav-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const target = btn.dataset.tab;
@@ -780,194 +650,36 @@
     });
   });
 
-  // Config inputs
-  ['inpRoom', 'inpPass', 'inpCustomUrl'].forEach(id => {
-    $(id).addEventListener('input', saveConfig);
-  });
-  $('selTransport').addEventListener('change', () => {
-    toggleCustomUrlField();
-    saveConfig();
-  });
-
+  // Connect tab wiring
+  ['inpRoom', 'inpPass', 'inpCustomUrl'].forEach(id => $(id).addEventListener('input', saveConfig));
+  $('selTransport').addEventListener('change', () => { toggleCustomUrlField(); saveConfig(); });
   $('btnTogglePass').onclick = () => {
     const inp = $('inpPass');
     const show = inp.type === 'password';
     inp.type = show ? 'text' : 'password';
     $('btnTogglePass').textContent = show ? '隱藏' : '顯示';
   };
-
   $('btnRandomPair').onclick = () => {
     $('inpRoom').value = genToken(6, 'WB-');
     $('inpPass').value = genToken(10, '');
     saveConfig();
-    haptic(20);
-    showToast('已產生新的加密配對碼與密碼');
+    haptic(18);
+    showToast('已產生新的加密配對碼');
   };
-
   $('btnConnect').onclick = connectChannel;
   $('btnDisconnect').onclick = () => disconnectChannel(false);
-
-  $('btnCopyConsole').onclick = () => copyText($('txtConsoleScript').value, 'F12 腳本');
   $('btnCopyBookmarklet').onclick = () => copyText($('txtBookmarklet').value, '書籤腳本');
-  if ($('btnCopyTestBm')) {
-    $('btnCopyTestBm').onclick = () => copyText("javascript:alert('WebBridge 書籤測試成功！目前網址：'+location.href)", '測試書籤');
-  }
-  $('btnShareConsole').onclick = async () => {
-    const script = $('txtConsoleScript').value;
-    if (Bridge && typeof Bridge.shareText === 'function') {
-      Bridge.shareText('WebBridge 公司電腦啟動腳本', script);
-    } else if (navigator.share) {
-      try { await navigator.share({ title: 'WebBridge 電腦腳本', text: script }); } catch (_) {}
-    } else {
-      await copyText(script, 'F12 腳本');
-    }
+  $('btnCopyConsole').onclick = () => copyText($('txtConsoleScript').value, 'F12 腳本');
+  $('btnShareBookmarklet').onclick = async () => {
+    const script = $('txtBookmarklet').value;
+    if (Bridge && typeof Bridge.shareText === 'function') Bridge.shareText('WebBridge 書籤腳本', script);
+    else if (navigator.share) { try { await navigator.share({ title: 'WebBridge 書籤腳本', text: script }); } catch (_) {} }
+    else await copyText(script, '書籤腳本');
   };
-
-  // Screen tab controls
-  $('modeWireframe').onclick = () => { appState.screenMode = 'wireframe'; updateScreenModeUI(); };
-  $('modeVideo').onclick = () => {
-    appState.screenMode = 'video';
-    updateScreenModeUI();
-    if (!appState.hasVideo && appState.connected) sendCmd({ type: 'rtc_request' });
-  };
-  $('btnReqVideo').onclick = () => sendCmd({ type: 'rtc_request' });
-  if ($('btnReqFrame')) {
-    $('btnReqFrame').onclick = () => {
-      haptic(18);
-      sendCmd({ type: 'frame_stream_start', intervalMs: 1200 });
-      showToast('正在請求防火牆穿透畫面...');
-    };
-  }
-  $('btnRescanTop').onclick = () => { haptic(15); sendCmd({ type: 'scan', all: false }); };
-
-  document.querySelectorAll('.click-mode').forEach(btn => {
-    btn.onclick = () => {
-      appState.clickMode = btn.dataset.mode;
-      document.querySelectorAll('.click-mode').forEach(b => b.classList.toggle('active', b === btn));
-      haptic(12);
-    };
-  });
-
-  $('btnKeepAwake').onclick = () => {
-    appState.keepAwake = !appState.keepAwake;
-    $('btnKeepAwake').textContent = '☀️ 螢幕常亮：' + (appState.keepAwake ? '開' : '關');
-    if (Bridge && typeof Bridge.setKeepScreenOn === 'function') {
-      Bridge.setKeepScreenOn(appState.keepAwake);
-    }
-    haptic(15);
-  };
-
-  $('btnQuickSend').onclick = () => {
-    const txt = $('inpQuickText').value;
-    if (!txt) return;
-    haptic(18);
-    sendCmd({ type: 'input_text', text: txt, submit: false });
-    $('inpQuickText').value = '';
-  };
-
-  $('btnQuickSubmit').onclick = () => {
-    const txt = $('inpQuickText').value;
-    haptic(22);
-    if (txt) {
-      sendCmd({ type: 'input_text', text: txt, submit: true });
-      $('inpQuickText').value = '';
-    } else {
-      sendCmd({ type: 'send_key', key: 'Enter' });
-    }
-  };
-
-  document.querySelectorAll('[data-scroll]').forEach(btn => {
-    btn.onclick = () => {
-      haptic(14);
-      const dir = btn.dataset.scroll;
-      if (dir === 'up') sendCmd({ type: 'scroll', dy: -420 });
-      else if (dir === 'down') sendCmd({ type: 'scroll', dy: 420 });
-      else if (dir === 'top') sendCmd({ type: 'scroll', to: 'top' });
-      else if (dir === 'bottom') sendCmd({ type: 'scroll', to: 'bottom' });
-    };
-  });
-
-  document.querySelectorAll('[data-key]').forEach(btn => {
-    btn.onclick = () => {
-      haptic(14);
-      sendCmd({ type: 'send_key', key: btn.dataset.key });
-    };
-  });
-
-  document.querySelectorAll('[data-nav]').forEach(btn => {
-    btn.onclick = () => {
-      haptic(18);
-      sendCmd({ type: 'navigate', action: btn.dataset.nav });
-    };
-  });
-
-  // Elements tab controls
-  $('btnScanView').onclick = () => { haptic(15); appState.forceRenderEl = true; sendCmd({ type: 'scan', all: false }); };
-  $('btnScanAll').onclick = () => { haptic(15); appState.forceRenderEl = true; sendCmd({ type: 'scan', all: true }); };
-  $('inpElFilter').addEventListener('input', () => renderElements(appState.pageState));
-  document.querySelectorAll('#elFilterChips .chip').forEach(ch => {
-    ch.onclick = () => {
-      appState.elKindFilter = ch.dataset.kind;
-      document.querySelectorAll('#elFilterChips .chip').forEach(c => c.classList.toggle('active', c === ch));
-      renderElements(appState.pageState);
-    };
-  });
-  $('btnExtractContent').onclick = () => { haptic(18); sendCmd({ type: 'extract_content' }); };
-
-  // Tools tab controls
-  $('btnClipSend').onclick = () => {
-    const txt = $('txtClip').value;
-    if (!txt) { showToast('請先輸入文字'); return; }
-    haptic(20);
-    sendCmd({ type: 'clipboard', action: 'write', text: txt });
-  };
-  $('btnClipRead').onclick = () => { haptic(18); sendCmd({ type: 'clipboard', action: 'read' }); };
-
-  $('btnWatchStart').onclick = () => {
-    haptic(22);
-    if ('Notification' in window && Notification.permission === 'default') {
-      try { Notification.requestPermission(); } catch (_) {}
-    }
-    sendCmd({
-      type: 'watcher',
-      action: 'start',
-      selector: $('inpWatchSel').value.trim(),
-      keyword: $('inpWatchKw').value.trim(),
-      intervalSec: parseInt($('inpWatchSec').value, 10) || 10
-    });
-    $('watcherBadge').classList.remove('hidden');
-  };
-  $('btnWatchStop').onclick = () => {
-    haptic(18);
-    sendCmd({ type: 'watcher', action: 'stop' });
-    $('watcherBadge').classList.add('hidden');
-  };
-
-  $('btnToggleNewMacro').onclick = () => {
-    $('newMacroBox').classList.toggle('hidden');
-  };
-  $('btnSaveMacro').onclick = () => {
-    const name = $('inpMacroName').value.trim();
-    const steps = parseMacroLines($('inpMacroSteps').value);
-    if (!name || !steps.length) {
-      showToast('請輸入巨集名稱與至少一個有效步驟');
-      return;
-    }
-    const list = loadMacros();
-    list.push({ id: 'm_' + Date.now(), name, steps });
-    localStorage.setItem(MACRO_KEY, JSON.stringify(list));
-    $('inpMacroName').value = '';
-    $('inpMacroSteps').value = '';
-    $('newMacroBox').classList.add('hidden');
-    renderMacros();
-    showToast('巨集已儲存');
-  };
-
   $('btnClearLog').onclick = () => { $('logList').innerHTML = ''; };
 
   // Init
   loadConfig();
-  renderMacros();
-  updateScreenModeUI();
-  addLog('WebBridge 遠端控制器已就緒（端對端加密 E2EE）', 'ok');
+  updateScreenUI();
+  addLog('WebBridge v2.0 已就緒（端對端加密）', 'ok');
 })();

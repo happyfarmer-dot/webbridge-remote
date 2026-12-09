@@ -349,6 +349,7 @@
     _open() {
       if (this.closed) return;
       this.onStatus('connecting', this.url);
+      this.awaitingPong = false;
       try {
         this.ws = new WebSocket(this.url, ['mqtt']);
         this.ws.binaryType = 'arraybuffer';
@@ -408,7 +409,8 @@
 
         if (type === 2) { // CONNACK
           if (pkt.length >= 2 && pkt[1] === 0) {
-            this.retryMs = 2000;
+            this.retryMs = 1500;
+            this.awaitingPong = false;
             this.ws.send(mqttBuildSubscribe(this.pktId++, this.subTopic));
             this._startPing();
             this.onStatus('connected', this.url);
@@ -416,6 +418,7 @@
             this.onStatus('error', 'MQTT 驗證失敗 (' + (pkt[1] || '?') + ')');
           }
         } else if (type === 3) { // PUBLISH
+          this.awaitingPong = false;
           if (pkt.length >= 2) {
             const tLen = (pkt[0] << 8) | pkt[1];
             const qos = (flags >> 1) & 0x03;
@@ -425,6 +428,8 @@
               this.onMessage(payload);
             }
           }
+        } else if (type === 13) { // PINGRESP
+          this.awaitingPong = false;
         }
       }
     }
@@ -432,24 +437,38 @@
     _startPing() {
       this._clearPing();
       this.pingTimer = setInterval(() => {
-        if (this.ws && this.ws.readyState === 1) {
-          this.ws.send(new Uint8Array([0xc0, 0x00]));
+        if (!this.ws || this.ws.readyState !== 1) return;
+        if (this.awaitingPong) {
+          // Dead half-open socket detected -> force reconnect
+          try { this.ws.close(); } catch (_) {}
+          return;
         }
-      }, 25000);
+        this.awaitingPong = true;
+        try { this.ws.send(new Uint8Array([0xc0, 0x00])); } catch (_) {}
+      }, 15000);
     }
 
     _clearPing() {
       if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
+      this.awaitingPong = false;
     }
 
     _scheduleReconnect() {
       if (this.closed || this.reconnectTimer) return;
       const wait = this.retryMs;
-      this.retryMs = Math.min(15000, this.retryMs * 1.5);
+      this.retryMs = Math.min(8000, this.retryMs * 1.4);
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null;
         this._open();
       }, wait);
+    }
+
+    ensureAlive() {
+      if (this.closed) return;
+      if (!this.ws || this.ws.readyState > 1) {
+        if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+        this._open();
+      }
     }
 
     send(str) {
@@ -716,7 +735,7 @@
       if (enc.length <= this.chunkSize) {
         return this.transport.send(enc);
       }
-      // Split encrypted ciphertext into chunks
+      // Split encrypted ciphertext into chunks with gentle pacing to avoid broker rate-limit disconnects
       const id = u8ToHex(randomBytes(4));
       const total = Math.ceil(enc.length / this.chunkSize);
       for (let i = 0; i < total; i++) {
@@ -724,8 +743,17 @@
         const part = enc.slice(i * this.chunkSize, (i + 1) * this.chunkSize);
         const frame = `c:${id}:${i}:${total}:${part}`;
         this.transport.send(frame);
+        if (i + 1 < total) {
+          await new Promise(r => setTimeout(r, 18));
+        }
       }
       return true;
+    }
+
+    ensureAlive() {
+      if (this.transport && typeof this.transport.ensureAlive === 'function') {
+        this.transport.ensureAlive();
+      }
     }
 
     async _handleRaw(raw) {
