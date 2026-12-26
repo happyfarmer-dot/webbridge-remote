@@ -72,26 +72,32 @@ html, body {
   padding: 10px 10px 14px;
   display: flex; flex-direction: column;
 }
-.tab-pane { display: none; flex-direction: column; gap: 10px; }
+.tab-pane { display: none; flex-direction: column; gap: 8px; }
 .tab-pane.active { display: flex; }
 #tab-screen.active { flex: 1; min-height: 0; }
 
 /* Toolbar */
-.remote-toolbar { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.remote-toolbar { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
 
 /* Projected Screen Stage */
 .stage-wrap {
   position: relative;
   flex: 1;
-  min-height: 240px;
+  min-height: 220px;
   width: 100%;
   background: #020617;
   border: 1px solid rgba(56, 189, 248, 0.25);
   border-radius: 12px;
   overflow: hidden;
-  touch-action: none; /* Critical: let our JS handle tap/swipe/scroll directly! */
+  touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.zoom-layer {
+  width: 100%; height: 100%;
+  transform-origin: 0 0;
+  will-change: transform;
 }
 
 .stage-media {
@@ -99,7 +105,7 @@ html, body {
   object-fit: contain;
   display: block;
   background: #020617;
-  pointer-events: none; /* Events handled cleanly by stageWrap */
+  pointer-events: none;
 }
 
 .stage-empty {
@@ -130,34 +136,72 @@ html, body {
 }
 @keyframes tapOut { from { transform: scale(0.5); opacity: 1; } to { transform: scale(2.1); opacity: 0; } }
 
+.zoom-reset-btn {
+  position: absolute; top: 10px; left: 10px; z-index: 35;
+  background: rgba(15, 23, 42, 0.85); color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 999px; padding: 5px 10px; font-size: 11px; font-weight: 700; cursor: pointer;
+}
+
 .gesture-hint {
   font-size: 11px; color: var(--muted); text-align: center;
   flex-shrink: 0; padding: 0 4px;
 }
 
 .mouse-btn-row { display: flex; gap: 8px; flex-shrink: 0; }
-.mouse-btn-row .btn { flex: 1; padding: 11px 8px; }
+.mouse-btn-row .btn { flex: 1; padding: 10px 8px; }
 
 .kbd-card {
   background: var(--card); border: 1px solid var(--border);
-  border-radius: var(--radius); padding: 10px;
-  display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+  border-radius: var(--radius); padding: 9px;
+  display: flex; flex-direction: column; gap: 7px; flex-shrink: 0;
 }
 
 /* Fullscreen mode */
 .app-shell.fullscreen-mode .topbar,
 .app-shell.fullscreen-mode .remote-toolbar,
 .app-shell.fullscreen-mode .gesture-hint,
-.app-shell.fullscreen-mode .kbd-card,
 .app-shell.fullscreen-mode .bottom-nav { display: none !important; }
+.app-shell.fullscreen-mode .kbd-card { display: none; }
+.app-shell.fullscreen-mode.fs-kbd-open .kbd-card { display: flex; border-radius: 0; border-left: none; border-right: none; }
 .app-shell.fullscreen-mode .main-content { padding: 0; }
 .app-shell.fullscreen-mode .stage-wrap { border-radius: 0; border: none; }
-.exit-fs-btn {
+.fs-controls {
   position: absolute; top: 10px; right: 10px; z-index: 40;
-  background: rgba(15, 23, 42, 0.82); color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 700; cursor: pointer;
+  display: flex; gap: 6px;
 }
+.fs-pill-btn {
+  background: rgba(15, 23, 42, 0.84); color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 999px; padding: 6px 11px; font-size: 12px; font-weight: 700; cursor: pointer;
+}
+
+/* Select Picker Modal */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 9500;
+  background: rgba(2, 6, 23, 0.72);
+  display: flex; align-items: flex-end; justify-content: center;
+}
+.modal-sheet {
+  width: 100%; max-width: 600px; max-height: 65vh;
+  background: var(--card); border-top: 1px solid var(--border);
+  border-radius: 18px 18px 0 0; padding: 14px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.modal-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-weight: 700; font-size: 14px;
+}
+.modal-options {
+  overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+  padding-bottom: var(--safe-bottom);
+}
+.modal-opt {
+  width: 100%; text-align: left; padding: 11px 12px;
+  border-radius: 10px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text); font-size: 14px; cursor: pointer;
+}
+.modal-opt.selected { border-color: var(--accent); background: rgba(56, 189, 248, 0.16); color: #7dd3fc; font-weight: 700; }
 
 /* Cards & Forms */
 .card {
@@ -183,7 +227,7 @@ input[type="text"], input[type="password"], select, textarea {
 input:focus, select:focus, textarea:focus { border-color: var(--primary); }
 textarea.code-box {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px; min-height: 68px; resize: vertical; color: #bae6fd;
+  font-size: 11px; min-height: 64px; resize: vertical; color: #bae6fd;
 }
 
 /* Buttons */
@@ -199,8 +243,8 @@ textarea.code-box {
 .btn-danger { background: var(--red-soft); color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
 .btn-outline { background: transparent; border-color: var(--border); color: var(--text); }
 .btn-outline.active { background: rgba(56, 189, 248, 0.2); border-color: var(--accent); color: #7dd3fc; }
-.btn-sm { padding: 8px 10px; font-size: 12px; border-radius: 8px; }
-.btn-xs { padding: 6px 9px; font-size: 12px; border-radius: 8px; }
+.btn-sm { padding: 7px 9px; font-size: 12px; border-radius: 8px; }
+.btn-xs { padding: 6px 8px; font-size: 11px; border-radius: 8px; }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .btn-row > .btn { flex: 1; }
 
@@ -210,11 +254,11 @@ textarea.code-box {
 }
 .seg button {
   flex: 1; border: none; background: transparent; color: var(--muted);
-  font-size: 12px; font-weight: 700; padding: 6px 8px; border-radius: 8px; cursor: pointer;
+  font-size: 12px; font-weight: 700; padding: 6px 6px; border-radius: 8px; cursor: pointer;
 }
 .seg button.active { background: var(--primary); color: #fff; }
 
-.key-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.key-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
 
 .log-list {
   background: var(--bg); border: 1px solid var(--border); border-radius: 10px;

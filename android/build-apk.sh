@@ -29,8 +29,8 @@ echo "[3/6] Linking resources & assets..."
   --java "${BUILD_DIR}/gen" \
   --min-sdk-version 24 \
   --target-sdk-version 35 \
-  --version-code 5 \
-  --version-name "2.0.0" \
+  --version-code 6 \
+  --version-name "2.1.0" \
   --auto-add-overlay \
   "${BUILD_DIR}/res_compiled/res.zip"
 
@@ -63,7 +63,7 @@ if [ ! -f "${KEYSTORE}" ]; then
     -dname "CN=WebBridge Remote, OU=Mobile, O=WebBridge, L=Taipei, ST=TW, C=TW" >/dev/null 2>&1
 fi
 
-FINAL_APK="${OUT_DIR}/WebBridge-Remote-v2.0.0.apk"
+FINAL_APK="${OUT_DIR}/WebBridge-Remote-v2.1.0.apk"
 "${BUILD_TOOLS}/apksigner" sign \
   --v1-signing-enabled true \
   --v2-signing-enabled true \

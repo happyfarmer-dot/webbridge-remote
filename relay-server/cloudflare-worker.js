@@ -26,6 +26,9 @@ export class RelayRoom {
   }
 
   async fetch(request) {
+    if (this.clients.size >= 4) {
+      return new Response('Room full', { status: 429 });
+    }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     server.accept();

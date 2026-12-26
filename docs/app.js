@@ -1,5 +1,5 @@
 /**
- * WebBridge Remote v2 - Mobile Screen Projection + Intuitive Mouse/Touchpad & Keyboard Controller
+ * WebBridge Remote v2.1 - Mobile Screen Projection + Pinch-to-Zoom + Mouse/Touchpad & Keyboard
  */
 (function () {
   'use strict';
@@ -9,16 +9,23 @@
   const $ = (id) => document.getElementById(id);
 
   const STORAGE_KEY = 'webbridge_remote_v2_cfg';
+  const PAGES_BUNDLE_URL = 'https://happyfarmer-dot.github.io/webbridge-remote/pc-agent-bundle.js';
 
   const appState = {
     channel: null,
     connected: false,
     pcOnline: false,
+    lastPcSeen: 0,
+    lastFrameTs: 0,
     pcTitle: '',
     pcUrl: '',
     touchMode: 'direct', // 'direct' | 'trackpad'
+    qualityMode: 'smooth', // 'smooth' | 'sharp'
     cursorNx: 0.5,
     cursorNy: 0.5,
+    zoom: 1,
+    panX: 0,
+    panY: 0,
     keepAwake: false,
     fullscreen: false,
     rtcPc: null,
@@ -34,7 +41,7 @@
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
   }
 
   function haptic(ms) {
@@ -127,24 +134,27 @@
   function refreshGeneratedScripts() {
     const cfg = getConfig();
     const bundle = window.WEBBRIDGE_PC_AGENT_BUNDLE || '';
-    const cfgJson = JSON.stringify({
+    const cfgObj = {
       roomId: cfg.roomId,
       password: cfg.password,
       transportId: cfg.transportId,
       customUrl: cfg.customUrl
-    });
+    };
+    const cfgJson = JSON.stringify(cfgObj);
 
     const consoleScript = `try{${bundle};startWebBridgeAgent(${cfgJson});}catch(e){alert('WebBridge 啟動失敗: '+(e&&e.message||e));}`;
-    const bookmarklet = 'javascript:(()=>{try{' + bundle
-      .replace(/%/g, '%25')
-      .replace(/#/g, '%23')
-      .replace(/"/g, '%22')
-      .replace(/\r?\n/g, '') + ';startWebBridgeAgent(' + cfgJson.replace(/%/g, '%25').replace(/#/g, '%23').replace(/"/g, '%22') + ');}catch(e){alert(%22WebBridge 啟動失敗: %22+(e&&e.message||e));}})();';
+    const enc = (s) => s.replace(/%/g, '%25').replace(/#/g, '%23').replace(/"/g, '%22').replace(/\r?\n/g, '');
+    const bookmarklet = `javascript:(()=>{try{${enc(bundle)};startWebBridgeAgent(${enc(cfgJson)});}catch(e){alert(%22WebBridge 啟動失敗: %22+(e&&e.message||e));}})();`;
+
+    // Short ~220-char loader bookmarklet (LINE-friendly when company allows GitHub Pages)
+    const shortRaw = `(()=>{var s=document.createElement('script');s.src='${PAGES_BUNDLE_URL}';s.onload=function(){startWebBridgeAgent(${cfgJson});};s.onerror=function(){alert('公司網路阻擋外部腳本，請改用完整離線書籤');};document.head.appendChild(s);})();`;
+    const shortBm = 'javascript:' + enc(shortRaw);
 
     $('txtConsoleScript').value = consoleScript;
     $('txtBookmarklet').value = bookmarklet;
+    if ($('txtShortBookmarklet')) $('txtShortBookmarklet').value = shortBm;
     const sizeEl = $('scriptSizeHint');
-    if (sizeEl) sizeEl.textContent = `輕量版腳本長度：${bookmarklet.length.toLocaleString()} 字元`;
+    if (sizeEl) sizeEl.textContent = `離線版：${bookmarklet.length.toLocaleString()} 字元 ｜ 超短版：${shortBm.length} 字元`;
   }
 
   // ==================== Status & Connection ====================
@@ -210,9 +220,7 @@
         appState.connected = (state === 'connected');
         updateStatusUI(state, detail);
         addLog(`通道：${state}${detail ? ' (' + detail + ')' : ''}`, state === 'connected' ? 'ok' : (state === 'error' ? 'err' : ''));
-        if (state === 'connected') {
-          sendCmd({ type: 'hello' });
-        }
+        if (state === 'connected') sendCmd({ type: 'hello' });
       },
       onMessage: (msg) => handlePcMessage(msg)
     });
@@ -231,6 +239,7 @@
     }
     appState.connected = false;
     appState.pcOnline = false;
+    appState.lastPcSeen = 0;
     $('btnConnect').classList.remove('hidden');
     $('btnDisconnect').classList.add('hidden');
     updateStatusUI('disconnected');
@@ -240,7 +249,19 @@
     }
   }
 
-  // Auto-heal connection when returning to app or network switches (Wi-Fi <-> 4G/5G)
+  // Symmetric heartbeat & PC offline watchdog (45s timeout)
+  setInterval(() => {
+    if (appState.connected && appState.channel) {
+      appState.channel.send({ type: 'mobile_heartbeat' });
+    }
+    if (appState.pcOnline && appState.lastPcSeen && Date.now() - appState.lastPcSeen > 45000) {
+      appState.pcOnline = false;
+      updateStatusUI(appState.connected ? 'connected' : 'disconnected');
+      addLog('電腦端心跳逾時，已標記離線', 'err');
+      showToast('⚠️ 電腦端似乎已離線');
+    }
+  }, 20000);
+
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && appState.channel) {
       appState.channel.ensureAlive();
@@ -254,7 +275,23 @@
   // ==================== Handle PC Messages ====================
   async function handlePcMessage(msg) {
     if (!msg || !msg.type) return;
+
+    if (msg.type === 'pc_offline') {
+      appState.pcOnline = false;
+      closeRtc();
+      updateStatusUI(appState.connected ? 'connected' : 'disconnected');
+      addLog('電腦端已主動斷線', 'err');
+      showToast('電腦端已斷線');
+      return;
+    }
+
     appState.pcOnline = true;
+    appState.lastPcSeen = Date.now();
+
+    // Critical fix: if PC is on http:// (no crypto.subtle), force e2: so PC can decrypt our commands!
+    if (msg.subtle === false && appState.channel) {
+      appState.channel.setForcePure(true);
+    }
 
     switch (msg.type) {
       case 'pc_ready':
@@ -263,15 +300,19 @@
         appState.pcUrl = msg.url || '';
         updateStatusUI('connected');
         if (msg.type === 'pc_ready') {
-          addLog('電腦已上線：' + (msg.title || msg.url), 'ok');
+          addLog('電腦已上線：' + (msg.title || msg.url) + (msg.subtle === false ? ' [HTTP兼容加密]' : ''), 'ok');
           if (msg.sharing && !appState.hasFrame && !appState.hasVideoFrames) {
-            sendCmd({ type: 'frame_stream_start', intervalMs: 900 });
+            sendCmd({ type: 'frame_stream_start' });
           }
         }
         break;
 
       case 'ack':
         if (!msg.ok && msg.detail) showToast(msg.detail);
+        break;
+
+      case 'select_open':
+        openSelectModal(msg.label, msg.options || [], msg.value);
         break;
 
       case 'rtc_status':
@@ -293,6 +334,8 @@
 
       case 'screen_frame':
         if (msg.dataUrl) {
+          if (typeof msg._ts === 'number' && msg._ts < appState.lastFrameTs) return; // drop stale out-of-order frame
+          appState.lastFrameTs = msg._ts || Date.now();
           $('remoteFrameImg').src = msg.dataUrl;
           appState.hasFrame = true;
           updateScreenUI();
@@ -301,13 +344,39 @@
     }
   }
 
+  // ==================== Native <select> Picker Modal ====================
+  function openSelectModal(title, options, currentVal) {
+    $('selectModalTitle').textContent = title || '請選擇項目';
+    const box = $('selectModalOptions');
+    box.innerHTML = '';
+    options.forEach(opt => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'modal-opt' + (opt.v === currentVal ? ' selected' : '');
+      btn.textContent = opt.t || opt.v;
+      btn.onclick = () => {
+        haptic(18);
+        sendCmd({ type: 'select_apply', value: opt.v });
+        $('selectModal').classList.add('hidden');
+      };
+      box.appendChild(btn);
+    });
+    $('selectModal').classList.remove('hidden');
+  }
+  $('btnCloseSelect').onclick = () => $('selectModal').classList.add('hidden');
+  $('selectModal').addEventListener('click', (e) => {
+    if (e.target === $('selectModal')) $('selectModal').classList.add('hidden');
+  });
+
   // ==================== WebRTC + Frame UI ====================
   function closeRtc() {
     if (appState.rtcPc) { try { appState.rtcPc.close(); } catch (_) {} appState.rtcPc = null; }
     appState.hasVideoFrames = false;
     appState.hasFrame = false;
+    appState.lastFrameTs = 0;
     $('remoteVideo').srcObject = null;
     $('remoteFrameImg').removeAttribute('src');
+    resetZoom();
     updateScreenUI();
   }
 
@@ -348,10 +417,38 @@
     if (hasAny && appState.touchMode === 'trackpad') positionCursorEl();
   }
 
-  // ==================== Coordinate Mapping (object-fit: contain aware) ====================
+  // ==================== Zoom & Coordinate Mapping ====================
+  function clampPan() {
+    const rect = $('stageWrap').getBoundingClientRect();
+    const minX = rect.width * (1 - appState.zoom);
+    const minY = rect.height * (1 - appState.zoom);
+    appState.panX = Math.max(minX, Math.min(0, appState.panX));
+    appState.panY = Math.max(minY, Math.min(0, appState.panY));
+  }
+
+  function applyZoomTransform() {
+    clampPan();
+    $('zoomLayer').style.transform = `translate(${appState.panX}px, ${appState.panY}px) scale(${appState.zoom})`;
+    const btn = $('btnZoomReset');
+    if (appState.zoom > 1.02) {
+      btn.textContent = `🔍 ${appState.zoom.toFixed(1)}x 重置`;
+      btn.classList.remove('hidden');
+    } else {
+      btn.classList.add('hidden');
+    }
+    if (appState.touchMode === 'trackpad') positionCursorEl();
+  }
+
+  function resetZoom() {
+    appState.zoom = 1;
+    appState.panX = 0;
+    appState.panY = 0;
+    applyZoomTransform();
+  }
+  $('btnZoomReset').onclick = () => { haptic(14); resetZoom(); };
+
   function getMediaBox() {
-    const stage = $('stageWrap');
-    const rect = stage.getBoundingClientRect();
+    const rect = $('stageWrap').getBoundingClientRect();
     let natW = 0, natH = 0;
     if (appState.hasVideoFrames) {
       natW = $('remoteVideo').videoWidth;
@@ -372,20 +469,25 @@
         vx = (rect.width - vw) / 2;
       }
     }
-    return { left: rect.left + vx, top: rect.top + vy, width: vw, height: vh, stageRect: rect };
+    return { vx, vy, width: vw, height: vh, stageRect: rect };
   }
 
   function clientToNorm(clientX, clientY) {
     const box = getMediaBox();
-    const nx = Math.max(0, Math.min(1, (clientX - box.left) / Math.max(1, box.width)));
-    const ny = Math.max(0, Math.min(1, (clientY - box.top) / Math.max(1, box.height)));
+    // Reverse zoom & pan transform back to unzoomed stage coordinates
+    const sx = (clientX - box.stageRect.left - appState.panX) / appState.zoom;
+    const sy = (clientY - box.stageRect.top - appState.panY) / appState.zoom;
+    const nx = Math.max(0, Math.min(1, (sx - box.vx) / Math.max(1, box.width)));
+    const ny = Math.max(0, Math.min(1, (sy - box.vy) / Math.max(1, box.height)));
     return { nx: +nx.toFixed(4), ny: +ny.toFixed(4) };
   }
 
   function positionCursorEl() {
     const box = getMediaBox();
-    const px = (box.left - box.stageRect.left) + appState.cursorNx * box.width;
-    const py = (box.top - box.stageRect.top) + appState.cursorNy * box.height;
+    const ux = box.vx + appState.cursorNx * box.width;
+    const uy = box.vy + appState.cursorNy * box.height;
+    const px = ux * appState.zoom + appState.panX;
+    const py = uy * appState.zoom + appState.panY;
     const cur = $('virtualCursor');
     cur.style.left = px + 'px';
     cur.style.top = py + 'px';
@@ -401,9 +503,10 @@
     setTimeout(() => d.remove(), 400);
   }
 
-  // ==================== Intuitive Touch & Mouse Gesture Engine ====================
+  // ==================== Intuitive Touch, Pinch-to-Zoom & Mouse Gesture Engine ====================
   const stage = $('stageWrap');
   let touchState = null;
+  let pinchState = null;
   let lastTapTime = 0;
   let lastTapX = 0;
   let lastTapY = 0;
@@ -421,11 +524,35 @@
     lastScrollSend = Date.now();
   }
 
+  function cancelGestures() {
+    clearTimeout(longPressTimer);
+    touchState = null;
+    pinchState = null;
+    pendingDx = 0;
+    pendingDy = 0;
+  }
+
   function onPointerStart(pts) {
     if (!appState.hasFrame && !appState.hasVideoFrames) return;
     clearTimeout(longPressTimer);
+
+    if (pts.length >= 2 && appState.touchMode === 'direct') {
+      // Start Pinch-to-Zoom!
+      touchState = null;
+      const d = Math.hypot(pts[0].clientX - pts[1].clientX, pts[0].clientY - pts[1].clientY);
+      const midX = (pts[0].clientX + pts[1].clientX) / 2;
+      const midY = (pts[0].clientY + pts[1].clientY) / 2;
+      pinchState = {
+        startDist: Math.max(10, d),
+        startZoom: appState.zoom,
+        lastMidX: midX,
+        lastMidY: midY
+      };
+      return;
+    }
+
+    pinchState = null;
     const p0 = pts[0];
-    const now = Date.now();
     touchState = {
       count: pts.length,
       startX: p0.clientX,
@@ -433,11 +560,9 @@
       lastX: p0.clientX,
       lastY: p0.clientY,
       moved: false,
-      longPressed: false,
-      startTime: now
+      longPressed: false
     };
 
-    // Long press = right click (in direct mode with 1 finger)
     if (pts.length === 1 && appState.touchMode === 'direct') {
       longPressTimer = setTimeout(() => {
         if (touchState && !touchState.moved) {
@@ -453,6 +578,24 @@
   }
 
   function onPointerMove(pts) {
+    if (pinchState && pts.length >= 2 && appState.touchMode === 'direct') {
+      const rect = stage.getBoundingClientRect();
+      const d = Math.hypot(pts[0].clientX - pts[1].clientX, pts[0].clientY - pts[1].clientY);
+      const midX = (pts[0].clientX + pts[1].clientX) / 2;
+      const midY = (pts[0].clientY + pts[1].clientY) / 2;
+      const newZoom = Math.max(1, Math.min(4, pinchState.startZoom * (d / pinchState.startDist)));
+      const stageX = midX - rect.left;
+      const stageY = midY - rect.top;
+      const ratio = newZoom / appState.zoom;
+      appState.panX = stageX - (stageX - appState.panX) * ratio + (midX - pinchState.lastMidX);
+      appState.panY = stageY - (stageY - appState.panY) * ratio + (midY - pinchState.lastMidY);
+      appState.zoom = newZoom;
+      pinchState.lastMidX = midX;
+      pinchState.lastMidY = midY;
+      applyZoomTransform();
+      return;
+    }
+
     if (!touchState) return;
     const p0 = pts[0];
     const dx = p0.clientX - touchState.lastX;
@@ -464,28 +607,31 @@
     }
     touchState.lastX = p0.clientX;
     touchState.lastY = p0.clientY;
-
     if (!touchState.moved) return;
 
     if (appState.touchMode === 'direct') {
-      // Natural mobile scrolling: finger drags up -> page scrolls down (dy negative -> scroll positive)
-      pendingDx += -dx * 2.2;
-      pendingDy += -dy * 2.4;
-      if (Date.now() - lastScrollSend > 90) {
-        const { nx, ny } = clientToNorm(touchState.startX, touchState.startY);
-        flushScroll(nx, ny);
-      }
-    } else {
-      // Trackpad mode: 2 fingers = scroll, 1 finger = move virtual mouse cursor
-      if (pts.length >= 2) {
+      if (appState.zoom > 1.05) {
+        // When zoomed in, 1-finger drag pans around the zoomed viewport smoothly
+        appState.panX += dx;
+        appState.panY += dy;
+        applyZoomTransform();
+      } else {
+        // At 1x, 1-finger drag directly scrolls the PC webpage under the finger!
         pendingDx += -dx * 2.2;
         pendingDy += -dy * 2.4;
         if (Date.now() - lastScrollSend > 90) {
-          flushScroll(appState.cursorNx, appState.cursorNy);
+          const { nx, ny } = clientToNorm(touchState.startX, touchState.startY);
+          flushScroll(nx, ny);
         }
+      }
+    } else {
+      if (pts.length >= 2) {
+        pendingDx += -dx * 2.2;
+        pendingDy += -dy * 2.4;
+        if (Date.now() - lastScrollSend > 90) flushScroll(appState.cursorNx, appState.cursorNy);
       } else {
         const box = getMediaBox();
-        const sens = 1.35;
+        const sens = 1.35 / appState.zoom;
         appState.cursorNx = Math.max(0, Math.min(1, appState.cursorNx + (dx * sens) / Math.max(1, box.width)));
         appState.cursorNy = Math.max(0, Math.min(1, appState.cursorNy + (dy * sens) / Math.max(1, box.height)));
         positionCursorEl();
@@ -499,26 +645,25 @@
 
   function onPointerEnd() {
     clearTimeout(longPressTimer);
+    if (pinchState) { pinchState = null; return; }
     if (!touchState) return;
     const ts = touchState;
     touchState = null;
 
     if (ts.moved) {
-      if (appState.touchMode === 'direct') {
+      if (appState.touchMode === 'direct' && appState.zoom <= 1.05) {
         const { nx, ny } = clientToNorm(ts.startX, ts.startY);
         flushScroll(nx, ny);
-      } else {
+      } else if (appState.touchMode === 'trackpad') {
         flushScroll(appState.cursorNx, appState.cursorNy);
       }
       return;
     }
-
     if (ts.longPressed) return;
 
-    // Single tap or double tap
     const now = Date.now();
     const isDbl = (now - lastTapTime < 300) && (Math.hypot(ts.startX - lastTapX, ts.startY - lastTapY) < 30);
-    lastTapTime = now;
+    lastTapTime = isDbl ? 0 : now;
     lastTapX = ts.startX;
     lastTapY = ts.startY;
 
@@ -537,26 +682,23 @@
     }
   }
 
-  // Touch events (Android WebView / Mobile)
   stage.addEventListener('touchstart', (e) => {
     if (e.target.closest('button')) return;
     e.preventDefault();
     onPointerStart(e.touches);
   }, { passive: false });
-
   stage.addEventListener('touchmove', (e) => {
-    if (!touchState) return;
+    if (!touchState && !pinchState) return;
     e.preventDefault();
     onPointerMove(e.touches);
   }, { passive: false });
-
   stage.addEventListener('touchend', (e) => {
-    if (!touchState) return;
+    if (!touchState && !pinchState) return;
     e.preventDefault();
     if (e.touches.length === 0) onPointerEnd();
   }, { passive: false });
+  stage.addEventListener('touchcancel', cancelGestures);
 
-  // Mouse fallback (for desktop browser testing)
   let mouseDown = false;
   stage.addEventListener('mousedown', (e) => {
     if (e.target.closest('button')) return;
@@ -573,39 +715,54 @@
     $('modeTrackpad').classList.toggle('active', mode === 'trackpad');
     $('mouseBtnRow').classList.toggle('hidden', mode !== 'trackpad');
     $('gestureHint').textContent = mode === 'direct'
-      ? '👆 輕點＝左鍵 ｜ 快點兩下＝雙擊 ｜ 長按＝右鍵 ｜ 單指滑動＝捲動頁面'
+      ? '👆 輕點＝左鍵 ｜ 雙擊＝快點兩下 ｜ 長按＝右鍵 ｜ 單指滑＝捲頁 ｜ 雙指＝縮放'
       : '🖱️ 單指滑動＝移動游標 ｜ 輕點＝左鍵 ｜ 雙指滑動＝捲動頁面';
     updateScreenUI();
     haptic(12);
   }
-
   $('modeDirect').onclick = () => setTouchMode('direct');
   $('modeTrackpad').onclick = () => setTouchMode('trackpad');
 
-  $('btnMouseLeft').onclick = () => {
-    haptic(18);
-    sendCmd({ type: 'click_at', nx: +appState.cursorNx.toFixed(4), ny: +appState.cursorNy.toFixed(4) });
-  };
-  $('btnMouseDbl').onclick = () => {
-    haptic(22);
-    sendCmd({ type: 'click_at', nx: +appState.cursorNx.toFixed(4), ny: +appState.cursorNy.toFixed(4), dbl: true });
-  };
-  $('btnMouseRight').onclick = () => {
-    haptic(25);
-    sendCmd({ type: 'click_at', nx: +appState.cursorNx.toFixed(4), ny: +appState.cursorNy.toFixed(4), right: true });
+  $('btnQuality').onclick = () => {
+    appState.qualityMode = appState.qualityMode === 'smooth' ? 'sharp' : 'smooth';
+    $('btnQuality').textContent = appState.qualityMode === 'sharp' ? '清晰' : '流暢';
+    $('btnQuality').classList.toggle('active', appState.qualityMode === 'sharp');
+    sendCmd({ type: 'set_quality', mode: appState.qualityMode });
+    haptic(14);
   };
 
+  $('btnMouseLeft').onclick = () => { haptic(18); sendCmd({ type: 'click_at', nx: +appState.cursorNx.toFixed(4), ny: +appState.cursorNy.toFixed(4) }); };
+  $('btnMouseDbl').onclick = () => { haptic(22); sendCmd({ type: 'click_at', nx: +appState.cursorNx.toFixed(4), ny: +appState.cursorNy.toFixed(4), dbl: true }); };
+  $('btnMouseRight').onclick = () => { haptic(25); sendCmd({ type: 'click_at', nx: +appState.cursorNx.toFixed(4), ny: +appState.cursorNy.toFixed(4), right: true }); };
+
   $('btnSnap').onclick = () => { haptic(14); sendCmd({ type: 'frame_snap' }); };
-  $('btnReqScreen').onclick = () => { haptic(18); sendCmd({ type: 'frame_stream_start', intervalMs: 900 }); };
+  $('btnReqScreen').onclick = () => { haptic(18); sendCmd({ type: 'frame_stream_start' }); };
 
   function setFullscreen(on) {
     appState.fullscreen = on;
     $('appShell').classList.toggle('fullscreen-mode', on);
-    $('btnExitFs').classList.toggle('hidden', !on);
-    setTimeout(() => { if (appState.touchMode === 'trackpad') positionCursorEl(); }, 60);
+    if (!on) $('appShell').classList.remove('fs-kbd-open');
+    $('fsControls').classList.toggle('hidden', !on);
+    setTimeout(() => applyZoomTransform(), 60);
   }
   $('btnFullscreen').onclick = () => setFullscreen(true);
   $('btnExitFs').onclick = () => setFullscreen(false);
+  $('btnFsKbd').onclick = () => {
+    $('appShell').classList.toggle('fs-kbd-open');
+    setTimeout(() => applyZoomTransform(), 60);
+  };
+  // Hook for Android hardware Back button
+  window.__wbExitFullscreen = () => {
+    if (!$('selectModal').classList.contains('hidden')) {
+      $('selectModal').classList.add('hidden');
+      return true;
+    }
+    if (appState.fullscreen) {
+      setFullscreen(false);
+      return true;
+    }
+    return false;
+  };
 
   $('btnKeepAwake').onclick = () => {
     appState.keepAwake = !appState.keepAwake;
@@ -668,18 +825,19 @@
   };
   $('btnConnect').onclick = connectChannel;
   $('btnDisconnect').onclick = () => disconnectChannel(false);
-  $('btnCopyBookmarklet').onclick = () => copyText($('txtBookmarklet').value, '書籤腳本');
+  $('btnCopyBookmarklet').onclick = () => copyText($('txtBookmarklet').value, '離線書籤腳本');
+  if ($('btnCopyShortBm')) $('btnCopyShortBm').onclick = () => copyText($('txtShortBookmarklet').value, '超短載入書籤');
   $('btnCopyConsole').onclick = () => copyText($('txtConsoleScript').value, 'F12 腳本');
   $('btnShareBookmarklet').onclick = async () => {
     const script = $('txtBookmarklet').value;
     if (Bridge && typeof Bridge.shareText === 'function') Bridge.shareText('WebBridge 書籤腳本', script);
     else if (navigator.share) { try { await navigator.share({ title: 'WebBridge 書籤腳本', text: script }); } catch (_) {} }
-    else await copyText(script, '書籤腳本');
+    else await copyText(script, '離線書籤腳本');
   };
   $('btnClearLog').onclick = () => { $('logList').innerHTML = ''; };
 
   // Init
   loadConfig();
   updateScreenUI();
-  addLog('WebBridge v2.0 已就緒（端對端加密）', 'ok');
+  addLog('WebBridge v2.1 已就緒（PBKDF2 端對端加密）', 'ok');
 })();

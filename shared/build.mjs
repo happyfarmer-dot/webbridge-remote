@@ -60,5 +60,6 @@ fs.mkdirSync(docsDir, { recursive: true });
 for (const f of fs.readdirSync(webOutDir)) {
   fs.copyFileSync(path.join(webOutDir, f), path.join(docsDir, f));
 }
+fs.copyFileSync(minOutPath, path.join(docsDir, 'pc-agent-bundle.js'));
 
 console.log(`Build OK! Single-line minified PC Agent bundle: ${combinedBundle.length} chars (${(combinedBundle.length / 1024).toFixed(1)} KB)`);

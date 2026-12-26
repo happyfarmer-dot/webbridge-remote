@@ -1,10 +1,9 @@
 /**
- * WebBridge Remote - Shared Protocol, E2EE Crypto & Multi-Transport Engine
+ * WebBridge Remote v2.1 - Shared Protocol, E2EE Crypto & Multi-Transport Engine
  * Zero external dependencies. Works identically in:
  *   - PC Browser (HTTPS and HTTP intranet pages)
  *   - Android App WebView (https://appassets.androidplatform.net)
- *   - Standalone Mobile PWA
- *   - Node.js (for automated tests)
+ *   - Standalone Mobile PWA & Node.js
  */
 (function (root) {
   'use strict';
@@ -12,7 +11,7 @@
   const te = new TextEncoder();
   const td = new TextDecoder();
 
-  // ==================== Base64 Helpers ====================
+  // ==================== Base64 & Hex Helpers ====================
   function u8ToB64(u8) {
     let s = '';
     const chunk = 0x8000;
@@ -31,9 +30,7 @@
 
   function u8ToHex(u8) {
     let h = '';
-    for (let i = 0; i < u8.length; i++) {
-      h += u8[i].toString(16).padStart(2, '0');
-    }
+    for (let i = 0; i < u8.length; i++) h += u8[i].toString(16).padStart(2, '0');
     return h;
   }
 
@@ -47,9 +44,7 @@
     return u;
   }
 
-  // ==================== Pure-JS SHA-256 & HMAC-SHA256 ====================
-  // Required so HTTP intranet pages (where crypto.subtle is unavailable)
-  // still derive identical room topics and perform authenticated E2EE.
+  // ==================== Pure-JS SHA-256, HMAC-SHA256 & PBKDF2 ====================
   const SHA256_K = new Uint32Array([
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -121,6 +116,21 @@
     return sha256(opad);
   }
 
+  function pbkdf2Sha256(passStr, saltStr, iterations) {
+    const pass = te.encode(passStr);
+    const salt = te.encode(saltStr);
+    const block = new Uint8Array(salt.length + 4);
+    block.set(salt, 0);
+    block[salt.length + 3] = 1;
+    let u = hmacSha256(pass, block);
+    const out = new Uint8Array(u);
+    for (let i = 1; i < iterations; i++) {
+      u = hmacSha256(pass, u);
+      for (let j = 0; j < 32; j++) out[j] ^= u[j];
+    }
+    return out;
+  }
+
   // ==================== Pure-JS ChaCha20 Stream Cipher ====================
   function rotl32(v, n) { return ((v << n) | (v >>> (32 - n))) >>> 0; }
 
@@ -167,13 +177,15 @@
     constructor(roomId, password) {
       this.roomId = String(roomId || '').trim();
       this.password = String(password || '').trim();
-      this.channelId = 'wb2-' + u8ToHex(sha256('webbridge-v2-chan:' + this.roomId + ':' + this.password)).slice(0, 24);
-      // Pure-JS derived keys (always available, even on http:// intranets)
-      const master = sha256('webbridge-v2-master:' + this.roomId + ':' + this.password);
+      // PBKDF2-HMAC-SHA256 (5000 rounds in pure JS: fast ~12ms, resists brute-force on weak passwords)
+      const master = pbkdf2Sha256(this.roomId + ':' + this.password, 'webbridge-v21-master:' + this.roomId, 5000);
+      this.channelId = 'wb2-' + u8ToHex(sha256(new Uint8Array([...master, 0]))).slice(0, 24);
       this.encKeyPure = sha256(new Uint8Array([...master, 1]));
       this.macKeyPure = sha256(new Uint8Array([...master, 2]));
       this.aesKeyPromise = null;
       this.hasSubtle = typeof crypto !== 'undefined' && !!crypto.subtle;
+      // When peer is on http:// (no crypto.subtle), force e2: so both sides stay 100% interoperable
+      this.forcePure = false;
     }
 
     async _getAesKey() {
@@ -181,19 +193,10 @@
       if (!this.aesKeyPromise) {
         this.aesKeyPromise = (async () => {
           const baseKey = await crypto.subtle.importKey(
-            'raw',
-            te.encode(this.roomId + ':' + this.password),
-            'PBKDF2',
-            false,
-            ['deriveKey']
+            'raw', te.encode(this.roomId + ':' + this.password), 'PBKDF2', false, ['deriveKey']
           );
           return crypto.subtle.deriveKey(
-            {
-              name: 'PBKDF2',
-              salt: te.encode('webbridge-v2-salt:' + this.roomId),
-              iterations: 60000,
-              hash: 'SHA-256'
-            },
+            { name: 'PBKDF2', salt: te.encode('webbridge-v21-salt:' + this.roomId), iterations: 60000, hash: 'SHA-256' },
             baseKey,
             { name: 'AES-GCM', length: 256 },
             false,
@@ -207,7 +210,7 @@
     async encrypt(obj) {
       const plain = te.encode(JSON.stringify(obj));
       const iv = randomBytes(12);
-      if (this.hasSubtle) {
+      if (this.hasSubtle && !this.forcePure) {
         try {
           const key = await this._getAesKey();
           const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
@@ -215,9 +218,7 @@
           combined.set(iv, 0);
           combined.set(ct, 12);
           return 'e1:' + u8ToB64(combined);
-        } catch (_) {
-          // Fallback to pure-JS authenticated encryption
-        }
+        } catch (_) {}
       }
       // e2: ChaCha20 + Encrypt-then-MAC (HMAC-SHA256)
       const ct = chacha20Xor(this.encKeyPure, iv, plain);
@@ -290,17 +291,11 @@
   }
 
   function mqttBuildConnect(clientId, username, password) {
-    let flags = 0x02; // Clean Session
+    let flags = 0x02;
     const payload = [...mqttEncodeStr(clientId)];
-    if (username) {
-      flags |= 0x80;
-      payload.push(...mqttEncodeStr(username));
-    }
-    if (password) {
-      flags |= 0x40;
-      payload.push(...mqttEncodeStr(password));
-    }
-    const varHeader = [0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, 0x04, flags, 0x00, 0x3c]; // MQTT 3.1.1, keepalive 60s
+    if (username) { flags |= 0x80; payload.push(...mqttEncodeStr(username)); }
+    if (password) { flags |= 0x40; payload.push(...mqttEncodeStr(password)); }
+    const varHeader = [0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, 0x04, flags, 0x00, 0x3c];
     const rem = mqttEncodeVarInt(varHeader.length + payload.length);
     return new Uint8Array([0x10, ...rem, ...varHeader, ...payload]);
   }
@@ -316,7 +311,7 @@
     const pb = te.encode(payloadStr);
     const rem = mqttEncodeVarInt(tb.length + pb.length);
     const out = new Uint8Array(1 + rem.length + tb.length + pb.length);
-    out[0] = 0x30; // PUBLISH QoS 0
+    out[0] = 0x30;
     out.set(rem, 1);
     out.set(tb, 1 + rem.length);
     out.set(pb, 1 + rem.length + tb.length);
@@ -338,13 +333,11 @@
       this.closed = false;
       this.rxBuf = new Uint8Array(0);
       this.pktId = 1;
-      this.retryMs = 2000;
+      this.retryMs = 1500;
+      this.awaitingPong = false;
     }
 
-    connect() {
-      this.closed = false;
-      this._open();
-    }
+    connect() { this.closed = false; this._open(); }
 
     _open() {
       if (this.closed) return;
@@ -374,9 +367,7 @@
         this._parseBuffer();
       };
 
-      this.ws.onerror = () => {
-        this.onStatus('error', 'WebSocket 連線異常');
-      };
+      this.ws.onerror = () => this.onStatus('error', 'WebSocket 連線異常');
 
       this.ws.onclose = () => {
         this._clearPing();
@@ -407,7 +398,7 @@
         const pkt = this.rxBuf.subarray(idx, totalLen);
         this.rxBuf = this.rxBuf.subarray(totalLen);
 
-        if (type === 2) { // CONNACK
+        if (type === 2) {
           if (pkt.length >= 2 && pkt[1] === 0) {
             this.retryMs = 1500;
             this.awaitingPong = false;
@@ -417,18 +408,15 @@
           } else {
             this.onStatus('error', 'MQTT 驗證失敗 (' + (pkt[1] || '?') + ')');
           }
-        } else if (type === 3) { // PUBLISH
+        } else if (type === 3) {
           this.awaitingPong = false;
           if (pkt.length >= 2) {
             const tLen = (pkt[0] << 8) | pkt[1];
             const qos = (flags >> 1) & 0x03;
             const pStart = 2 + tLen + (qos > 0 ? 2 : 0);
-            if (pStart <= pkt.length) {
-              const payload = td.decode(pkt.subarray(pStart));
-              this.onMessage(payload);
-            }
+            if (pStart <= pkt.length) this.onMessage(td.decode(pkt.subarray(pStart)));
           }
-        } else if (type === 13) { // PINGRESP
+        } else if (type === 13) {
           this.awaitingPong = false;
         }
       }
@@ -439,7 +427,6 @@
       this.pingTimer = setInterval(() => {
         if (!this.ws || this.ws.readyState !== 1) return;
         if (this.awaitingPong) {
-          // Dead half-open socket detected -> force reconnect
           try { this.ws.close(); } catch (_) {}
           return;
         }
@@ -457,10 +444,7 @@
       if (this.closed || this.reconnectTimer) return;
       const wait = this.retryMs;
       this.retryMs = Math.min(8000, this.retryMs * 1.4);
-      this.reconnectTimer = setTimeout(() => {
-        this.reconnectTimer = null;
-        this._open();
-      }, wait);
+      this.reconnectTimer = setTimeout(() => { this.reconnectTimer = null; this._open(); }, wait);
     }
 
     ensureAlive() {
@@ -470,6 +454,8 @@
         this._open();
       }
     }
+
+    getBufferedAmount() { return this.ws ? (this.ws.bufferedAmount || 0) : 0; }
 
     send(str) {
       if (!this.ws || this.ws.readyState !== 1) return false;
@@ -481,14 +467,11 @@
       this.closed = true;
       this._clearPing();
       if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
-      if (this.ws) {
-        try { this.ws.close(); } catch (_) {}
-        this.ws = null;
-      }
+      if (this.ws) { try { this.ws.close(); } catch (_) {} this.ws = null; }
     }
   }
 
-  // ==================== Custom WSS Relay Transport (Cloudflare Worker / Node.js) ====================
+  // ==================== Custom WSS Relay Transport ====================
   class CustomWssTransport {
     constructor(opts) {
       this.baseUrl = opts.url;
@@ -500,18 +483,17 @@
       this.pingTimer = null;
       this.reconnectTimer = null;
       this.closed = false;
+      this.awaitingPong = false;
     }
 
-    connect() {
-      this.closed = false;
-      this._open();
-    }
+    connect() { this.closed = false; this._open(); }
 
     _open() {
       if (this.closed) return;
       const sep = this.baseUrl.includes('?') ? '&' : '?';
       const fullUrl = `${this.baseUrl}${sep}room=${encodeURIComponent(this.room)}&role=${encodeURIComponent(this.role)}`;
       this.onStatus('connecting', this.baseUrl);
+      this.awaitingPong = false;
       try {
         this.ws = new WebSocket(fullUrl);
       } catch (e) {
@@ -522,10 +504,14 @@
       this.ws.onopen = () => {
         this.onStatus('connected', this.baseUrl);
         this.pingTimer = setInterval(() => {
-          if (this.ws && this.ws.readyState === 1) this.ws.send('{"type":"ping"}');
-        }, 25000);
+          if (!this.ws || this.ws.readyState !== 1) return;
+          if (this.awaitingPong) { try { this.ws.close(); } catch (_) {} return; }
+          this.awaitingPong = true;
+          try { this.ws.send('{"type":"ping"}'); } catch (_) {}
+        }, 15000);
       };
       this.ws.onmessage = (ev) => {
+        this.awaitingPong = false;
         try {
           const msg = JSON.parse(ev.data);
           if (msg && msg.type === 'data' && msg.from !== this.role && typeof msg.payload === 'string') {
@@ -536,6 +522,7 @@
       this.ws.onerror = () => this.onStatus('error', '自訂中繼連線錯誤');
       this.ws.onclose = () => {
         if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
+        this.awaitingPong = false;
         if (!this.closed) {
           this.onStatus('reconnecting', '斷線重連中...');
           this._scheduleReconnect();
@@ -547,11 +534,18 @@
 
     _scheduleReconnect() {
       if (this.closed || this.reconnectTimer) return;
-      this.reconnectTimer = setTimeout(() => {
-        this.reconnectTimer = null;
-        this._open();
-      }, 2500);
+      this.reconnectTimer = setTimeout(() => { this.reconnectTimer = null; this._open(); }, 2000);
     }
+
+    ensureAlive() {
+      if (this.closed) return;
+      if (!this.ws || this.ws.readyState > 1) {
+        if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+        this._open();
+      }
+    }
+
+    getBufferedAmount() { return this.ws ? (this.ws.bufferedAmount || 0) : 0; }
 
     send(str) {
       if (!this.ws || this.ws.readyState !== 1) return false;
@@ -600,8 +594,19 @@
       };
     }
 
+    ensureAlive() {
+      if (this.closed) return;
+      if (!this.es || this.es.readyState === 2) {
+        if (this.es) { try { this.es.close(); } catch (_) {} }
+        this.connect();
+      }
+    }
+
+    getBufferedAmount() { return this.queue.length * 3000; }
+
     send(str) {
       if (this.closed) return false;
+      if (this.queue.length > 24) this.queue.shift();
       this.queue.push(str);
       this._drain();
       return true;
@@ -613,10 +618,7 @@
       while (this.queue.length > 0 && !this.closed) {
         const body = this.queue.shift();
         try {
-          await fetch(`${this.baseUrl}/${encodeURIComponent(this.pubTopic)}`, {
-            method: 'POST',
-            body
-          });
+          await fetch(`${this.baseUrl}/${encodeURIComponent(this.pubTopic)}`, { method: 'POST', body });
         } catch (_) {}
       }
       this.sending = false;
@@ -632,13 +634,6 @@
 
   // ==================== Transport Presets ====================
   const TRANSPORTS = {
-    emqx: {
-      id: 'emqx',
-      name: 'EMQX WSS（高速預設）',
-      type: 'mqtt',
-      url: 'wss://broker.emqx.io:8084/mqtt',
-      chunkSize: 24000
-    },
     shiftr443: {
       id: 'shiftr443',
       name: 'Shiftr WSS（標準 443 埠）',
@@ -647,6 +642,13 @@
       username: 'public',
       password: 'public',
       chunkSize: 20000
+    },
+    emqx: {
+      id: 'emqx',
+      name: 'EMQX WSS（高速通道）',
+      type: 'mqtt',
+      url: 'wss://broker.emqx.io:8084/mqtt',
+      chunkSize: 24000
     },
     ntfy443: {
       id: 'ntfy443',
@@ -671,13 +673,13 @@
     }
   };
 
-  // ==================== Unified Encrypted Channel (with Chunking) ====================
+  // ==================== Unified Encrypted Channel (Anti-Replay + Bounded Chunking) ====================
   class WebBridgeChannel {
     constructor(opts) {
-      this.role = opts.role; // 'pc' or 'mobile'
+      this.role = opts.role;
       this.roomId = opts.roomId;
       this.password = opts.password;
-      this.transportId = opts.transportId || 'emqx';
+      this.transportId = opts.transportId || 'shiftr443';
       this.customUrl = opts.customUrl || '';
       this.onMessage = opts.onMessage || (() => {});
       this.onStatus = opts.onStatus || (() => {});
@@ -685,42 +687,42 @@
       this.crypto = new WebBridgeCrypto(this.roomId, this.password);
       this.chunks = new Map();
       this.transport = null;
-      this.chunkSize = 24000;
+      this.chunkSize = 20000;
+      this.sessionId = u8ToHex(randomBytes(6));
+      this.txSeq = 0;
+      this.peerReplay = new Map();
+    }
+
+    setForcePure(flag) {
+      this.crypto.forcePure = !!flag;
+    }
+
+    getBufferedAmount() {
+      return this.transport && typeof this.transport.getBufferedAmount === 'function'
+        ? this.transport.getBufferedAmount() : 0;
     }
 
     connect() {
-      const preset = TRANSPORTS[this.transportId] || TRANSPORTS.emqx;
-      this.chunkSize = preset.chunkSize || 24000;
+      const preset = TRANSPORTS[this.transportId] || TRANSPORTS.shiftr443;
+      this.chunkSize = preset.chunkSize || 20000;
       const ch = this.crypto.channelId;
       const subTopic = this.role === 'pc' ? `${ch}/m2p` : `${ch}/p2m`;
       const pubTopic = this.role === 'pc' ? `${ch}/p2m` : `${ch}/m2p`;
 
       const common = {
-        subTopic,
-        pubTopic,
-        channelId: ch,
-        role: this.role,
+        subTopic, pubTopic, channelId: ch, role: this.role,
         onStatus: (state, detail) => this.onStatus(state, detail),
         onMessage: (raw) => this._handleRaw(raw)
       };
 
       if (preset.type === 'mqtt') {
         this.transport = new MiniMqttTransport({
-          ...common,
-          url: preset.url,
-          username: preset.username || '',
-          password: preset.password || ''
+          ...common, url: preset.url, username: preset.username || '', password: preset.password || ''
         });
       } else if (preset.type === 'ntfy') {
-        this.transport = new NtfyHttpsTransport({
-          ...common,
-          url: preset.url
-        });
+        this.transport = new NtfyHttpsTransport({ ...common, url: preset.url });
       } else if (preset.type === 'custom') {
-        this.transport = new CustomWssTransport({
-          ...common,
-          url: this.customUrl || preset.url
-        });
+        this.transport = new CustomWssTransport({ ...common, url: this.customUrl || preset.url });
       }
       this.transport.connect();
     }
@@ -729,23 +731,21 @@
       if (!this.transport) return false;
       const enc = await this.crypto.encrypt({
         ...msgObj,
+        _sid: this.sessionId,
+        _seq: ++this.txSeq,
         _ts: Date.now()
       });
       if (!this.transport) return false;
       if (enc.length <= this.chunkSize) {
         return this.transport.send(enc);
       }
-      // Split encrypted ciphertext into chunks with gentle pacing to avoid broker rate-limit disconnects
       const id = u8ToHex(randomBytes(4));
       const total = Math.ceil(enc.length / this.chunkSize);
       for (let i = 0; i < total; i++) {
         if (!this.transport) return false;
         const part = enc.slice(i * this.chunkSize, (i + 1) * this.chunkSize);
-        const frame = `c:${id}:${i}:${total}:${part}`;
-        this.transport.send(frame);
-        if (i + 1 < total) {
-          await new Promise(r => setTimeout(r, 18));
-        }
+        this.transport.send(`c:${id}:${i}:${total}:${part}`);
+        if (i + 1 < total) await new Promise(r => setTimeout(r, 18));
       }
       return true;
     }
@@ -767,10 +767,16 @@
         const idx = parseInt(raw.slice(p1 + 1, p2), 10);
         const total = parseInt(raw.slice(p2 + 1, p3), 10);
         const part = raw.slice(p3 + 1);
+        if (!(total >= 1 && total <= 64 && idx >= 0 && idx < total)) return;
         if (!this.chunks.has(id)) {
+          if (this.chunks.size >= 16) {
+            const oldestKey = this.chunks.keys().next().value;
+            this.chunks.delete(oldestKey);
+          }
           this.chunks.set(id, { parts: new Array(total), received: 0, ts: Date.now() });
         }
         const entry = this.chunks.get(id);
+        if (entry.parts.length !== total) return;
         if (entry.parts[idx] === undefined) {
           entry.parts[idx] = part;
           entry.received++;
@@ -778,16 +784,25 @@
         if (entry.received < total) return;
         enc = entry.parts.join('');
         this.chunks.delete(id);
-        // Clean stale chunks older than 30s
         const now = Date.now();
         for (const [k, v] of this.chunks.entries()) {
           if (now - v.ts > 30000) this.chunks.delete(k);
         }
       }
       const obj = await this.crypto.decrypt(enc);
-      if (obj) {
-        this.onMessage(obj);
+      if (!obj) return;
+
+      // Anti-replay check (90s clock drift window + monotonic seq per peer session)
+      if (typeof obj._ts === 'number' && Math.abs(Date.now() - obj._ts) > 90000) return;
+      if (obj._sid && typeof obj._seq === 'number') {
+        const lastSeq = this.peerReplay.get(obj._sid) || 0;
+        if (obj._seq <= lastSeq) return;
+        this.peerReplay.set(obj._sid, obj._seq);
+        if (this.peerReplay.size > 16) {
+          this.peerReplay.delete(this.peerReplay.keys().next().value);
+        }
       }
+      this.onMessage(obj);
     }
 
     close() {
@@ -796,6 +811,7 @@
         this.transport = null;
       }
       this.chunks.clear();
+      this.peerReplay.clear();
     }
   }
 
@@ -804,6 +820,7 @@
     WebBridgeCrypto,
     WebBridgeChannel,
     sha256,
+    pbkdf2Sha256,
     u8ToHex
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);
